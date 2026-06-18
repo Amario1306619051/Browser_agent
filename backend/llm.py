@@ -58,6 +58,7 @@ _SYSTEM = (
     "- {\"action\":\"screenshot\",\"index\":N,\"filename\":\"...\"}    save a PNG of element N (omit index = current view; add \"full\":true for the whole page)\n"
     "- {\"action\":\"look\",\"question\":\"...\"}                      SEE the page — a vision model looks at a screenshot (with the numbered boxes) and answers your question\n"
     "- {\"action\":\"locate\",\"intent\":\"...\"}                      GROUND a target — the vision model returns the EXACT element NUMBER matching your description (e.g. 'the Send button inside the open share modal'); use before any click you're unsure of\n"
+    "- {\"action\":\"processed\",\"item\":\"...\"}                     mark ONE item finished (e.g. 'shared Ophthalytics post') so you NEVER repeat it — this is NOT done (which ends the whole task)\n"
     "- {\"action\":\"done\",\"success\":true,\"answer\":\"<result for the user>\"}  task finished\n\n"
     "Rules:\n"
     "- If the task asks to compile/collect data into a table, list, CSV, or Excel: as you "
@@ -122,6 +123,11 @@ _SYSTEM = (
     "submits on your own — return request_manual so the human can confirm.\n"
     "- ONLY use the screenshot action when the task EXPLICITLY asks to screenshot / "
     "capture / 'tangkap layar' something. For any other task, never take a screenshot.\n"
+    "- Doing the SAME thing to MANY items (share each post, apply to each job, message each "
+    "person)? The instant you FINISH one, call 'processed' with a short unique description "
+    "(author + topic), THEN move on. BEFORE you act on an item, check the ALREADY COMPLETED "
+    "list above — if it's already there, SKIP it and scroll to the NEXT new one. This is how "
+    "you avoid sending/sharing the SAME post again.\n"
     "- Before acting, check RECENT ACTIONS: if the task is already accomplished "
     "(e.g. the screenshot was saved, the file was exported, the answer was found), "
     "call done immediately — NEVER repeat an action that already succeeded.\n"
@@ -372,7 +378,7 @@ def make_plan(task: str, start_url: str = "") -> str:
 
 def decide(task: str, obs: dict, logs: list[dict], memory: list[dict] | None = None,
            think: bool = True, vision: str = "", vision_available: bool = True,
-           plan: str = "") -> dict:
+           plan: str = "", done_items: list[str] | None = None) -> dict:
     """Ask the model for the next action. Returns the parsed JSON dict.
     Raises on repeated failure so the agent loop can log + skip the step.
 
@@ -405,10 +411,18 @@ def decide(task: str, obs: dict, logs: list[dict], memory: list[dict] | None = N
     plan_block = (f"YOUR PLAN (made at the start — follow it, tick steps off, adapt if the page "
                   f"differs; don't call done until the plan is actually achieved):\n{plan.strip()}\n\n"
                   if plan and plan.strip() else "")
+    done_block = ""
+    if done_items:
+        done_block = (
+            "ALREADY COMPLETED — you ALREADY did each of these, do NOT repeat them; move on to "
+            "the NEXT item you haven't done yet:\n"
+            + "\n".join(f"- {d}" for d in done_items[-30:]) + "\n\n"
+        )
     user = (
         _memory_block(memory)
         + f"TASK: {task}\n\n"
         + plan_block
+        + done_block
         + f"CURRENT PAGE\nURL: {obs.get('url','')}\nTitle: {obs.get('title','')}\n"
         f"scroll {obs.get('scrollY',0)} / {obs.get('scrollH',0)} px\n\n"
         f"VISIBLE PAGE TEXT (truncated):\n{(obs.get('text') or '')[:2500]}\n\n"

@@ -74,6 +74,8 @@ def _fmt_action(d: dict, obs: dict | None = None) -> str:
         return f"look: {d.get('question', '')}"
     if a == "locate":
         return f"locate: {d.get('intent', d.get('question', ''))}"
+    if a == "processed":
+        return f"processed: {d.get('item', '')}"
     if a == "done":
         return f"done: {d.get('answer', '')}"
     return str(a)
@@ -97,6 +99,9 @@ class AgentSession:
         self.data_rows: list[dict] = []
         self.data_columns: list[str] = []
         self._row_seen: set = set()  # row signatures, for dedupe across scrolls
+        # Progress tracker: short descriptions of repeatable units already finished
+        # (e.g. "shared X's post"), fed back to the brain so it never repeats one.
+        self.done_items: list[str] = []
         self.last_export: dict | None = None
         self.shots: list[dict] = []  # saved screenshots ({filename, url})
         # Short-term memory: tasks done earlier in this thread_id (cross-task context).
@@ -295,6 +300,7 @@ class AgentSession:
         self.data_rows = []
         self.data_columns = []
         self._row_seen = set()
+        self.done_items = []
         self.last_export = None
         self.shots = []
         self._scroll_stuck_dir = None
@@ -466,7 +472,7 @@ class AgentSession:
                 # from on-demand vision above, not from dumbing the decision down.
                 try:
                     decision = llm.decide(self.task, obs, self.logs, self.thread_memory,
-                                          self.smart, vnote, self.vision, self.plan)
+                                          self.smart, vnote, self.vision, self.plan, self.done_items)
                 except Exception as e:  # noqa: BLE001
                     self._log("error", f"LLM failed to decide an action: {e}")
                     await asyncio.sleep(1.0)
@@ -590,6 +596,17 @@ class AgentSession:
                         self._log("file", f"screenshot saved → {ref['filename']}")
                     except Exception as e:  # noqa: BLE001
                         self._log("error", f"screenshot failed: {e}")
+                    continue
+
+                if action == "processed":
+                    item = str(decision.get("item", "")).strip()
+                    if item:
+                        if item not in self.done_items:
+                            self.done_items.append(item)
+                            self.done_items = self.done_items[-50:]  # bound it
+                        self._log("result", f"✓ processed [{len(self.done_items)}]: {item[:90]}")
+                    else:
+                        self._log("error", "processed needs an 'item' description (what you just finished)")
                     continue
 
                 if action == "look":
