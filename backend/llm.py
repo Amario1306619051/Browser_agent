@@ -57,6 +57,7 @@ _SYSTEM = (
     "- {\"action\":\"write_doc\",\"title\":\"...\",\"content\":\"...\",\"filename\":\"...\"}  write a Word .docx document you compose (for a report/summary/letter the task asks for; content may use #/##/### headings and - bullets)\n"
     "- {\"action\":\"screenshot\",\"index\":N,\"filename\":\"...\"}    save a PNG of element N (omit index = current view; add \"full\":true for the whole page)\n"
     "- {\"action\":\"look\",\"question\":\"...\"}                      SEE the page — a vision model looks at a screenshot (with the numbered boxes) and answers your question\n"
+    "- {\"action\":\"locate\",\"intent\":\"...\"}                      GROUND a target — the vision model returns the EXACT element NUMBER matching your description (e.g. 'the Send button inside the open share modal'); use before any click you're unsure of\n"
     "- {\"action\":\"done\",\"success\":true,\"answer\":\"<result for the user>\"}  task finished\n\n"
     "Rules:\n"
     "- If the task asks to compile/collect data into a table, list, CSV, or Excel: as you "
@@ -134,6 +135,14 @@ _SYSTEM = (
     "is the Apply button for the backend role?' or 'is a popup covering the jobs, and which "
     "number closes it?'). A VISUAL OBSERVATION block will then appear; use it to act. Don't "
     "overuse look — only when the text genuinely isn't enough.\n"
+    "- GROUND before you guess: when you must pick a SPECIFIC element among look-alikes — the "
+    "right post's Share/Repost button (not another post's), the active Send inside an open "
+    "share/send modal, the correct row in a dense list, or ANY important/irreversible click — "
+    "do NOT guess the index. Call 'locate' with a precise intent ('the Send button inside the "
+    "open Send-modal that sends to Fidela') and the vision model returns the exact NUMBER (and "
+    "if the target is disabled/grayed, which NUMBER to do first to enable it). Then act on that "
+    "number. If a click reported 'page did NOT visibly change', locate before re-clicking — "
+    "don't keep clicking the same/another wrong element.\n"
     "- When the goal is achieved, return done with a clear answer for the user."
 )
 

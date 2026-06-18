@@ -72,6 +72,8 @@ def _fmt_action(d: dict, obs: dict | None = None) -> str:
         return "screenshot (full page)" if d.get("full") else "screenshot (view)"
     if a == "look":
         return f"look: {d.get('question', '')}"
+    if a == "locate":
+        return f"locate: {d.get('intent', d.get('question', ''))}"
     if a == "done":
         return f"done: {d.get('answer', '')}"
     return str(a)
@@ -595,6 +597,26 @@ class AgentSession:
                         self._log("error", "look rejected: vision is off — rely on the DOM text + element list")
                     else:
                         await self._do_look(decision.get("question", ""), obs)
+                    continue
+
+                # GROUNDING agent: turn a described intent into the EXACT element number,
+                # visually verified — for picking the right look-alike (the correct post's
+                # Share, the active Send in a modal, a row in a dense grid) instead of
+                # guessing an index. Reuses the vision channel; the answer feeds next decide.
+                if action == "locate":
+                    if not self.vision:
+                        self._log("error", "locate rejected: vision is off — pick from the element list using the [hints], sizes and (#k/N) ordinals")
+                    else:
+                        intent = (decision.get("intent") or decision.get("question") or "").strip()
+                        await self._do_look(
+                            "GROUNDING REQUEST. Look at the screenshot (numbered yellow boxes) and find the "
+                            f"SINGLE element that best matches this intent:\n\"{intent}\"\n"
+                            "Answer with the EXACT NUMBER to use, then one short clause why. If it isn't "
+                            "present/visible, say so. If the matching control looks disabled/grayed, say which "
+                            "NUMBER must be done first to enable it (e.g. select a recipient). Be precise — this "
+                            "number will be clicked.",
+                            obs,
+                        )
                     continue
 
                 # Sensitive-action guard: pause once for the human. On resume the
