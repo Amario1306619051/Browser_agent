@@ -419,3 +419,62 @@ def decide(task: str, obs: dict, logs: list[dict], memory: list[dict] | None = N
                     {"role": "user", "content": correction},
                 ]
     raise last  # type: ignore[misc]
+
+
+_VERIFY_SYSTEM = (
+    "You are a STRICT QA reviewer for a web-automation agent. The agent claims its task is "
+    "DONE. Decide whether it is TRULY complete and correct, judging ONLY against what the "
+    "task actually asked — don't invent extra requirements, but don't let a half-done, "
+    "given-up, or wrong result pass.\n"
+    "Reply with EXACTLY ONE JSON object, no prose, no markdown:\n"
+    "{\"complete\": true|false, \"reason\": \"<one short sentence>\", \"todo\": \"<if NOT "
+    "complete: the single concrete next thing the agent should do>\"}\n\n"
+    "Judge like this:\n"
+    "- COLLECT/COMPILE N items → were enough actually collected (check the data summary)? "
+    "If the task named a number and fewer were gathered, complete=false with todo='keep "
+    "scrolling and recording until you reach N'.\n"
+    "- A QUESTION → is the answer present and SPECIFIC (real values), not vague or "
+    "'couldn't find' when it almost certainly exists on the page?\n"
+    "- EXPORT/SAVE a file → was a file actually written (see the summary)?\n"
+    "- If the agent clearly gave up, wandered off-task, or the answer is empty/placeholder "
+    "→ complete=false.\n"
+    "When the result genuinely satisfies the task, complete=true (don't nitpick)."
+)
+
+
+def verify_done(task: str, obs: dict, answer: str, data_summary: str, logs: list[dict]) -> dict:
+    """Strict pre-`done` QA check. Returns {complete: bool, reason, todo}. On any failure
+    it returns complete=True so a dead verifier endpoint never traps the agent."""
+    user = (
+        f"TASK: {task}\n\n"
+        f"AGENT'S CLAIMED RESULT:\n{(answer or '').strip()[:1200]}\n\n"
+        f"DATA COLLECTED: {data_summary}\n\n"
+        f"CURRENT PAGE\nURL: {obs.get('url','')}\nTitle: {obs.get('title','')}\n\n"
+        f"VISIBLE PAGE TEXT (truncated):\n{(obs.get('text') or '')[:1500]}\n\n"
+        f"RECENT ACTIONS:\n{_history_block(logs)}\n\n"
+        "Is the task truly complete and correct? Reply with the JSON object only."
+    )
+    for attempt in range(2):
+        try:
+            resp = _client().chat.completions.create(
+                model=config.VLLM_MODEL,
+                messages=[{"role": "system", "content": _VERIFY_SYSTEM},
+                          {"role": "user", "content": user}],
+                temperature=0.1,
+                max_tokens=800,
+                # Thinking OFF — like vision.py. This is a reliability-critical JSON verdict,
+                # NOT the decide loop's brain; with thinking ON the <think> block sometimes
+                # eats the whole budget and returns EMPTY content (no JSON). The compare-task-
+                # to-result judgment doesn't need deep reasoning, and the short 'reason' field
+                # carries the rationale.
+                extra_body={"chat_template_kwargs": {"enable_thinking": False}},
+            )
+            d = _extract_json(resp.choices[0].message.content or "")
+            return {
+                "complete": bool(d.get("complete", True)),
+                "reason": str(d.get("reason", "")).strip()[:300],
+                "todo": str(d.get("todo", "")).strip()[:400],
+            }
+        except Exception as e:  # noqa: BLE001
+            log.warning("verify_done failed (attempt %d/2): %s", attempt + 1, e)
+    return {"complete": True, "reason": "verifier unavailable — accepting done", "todo": ""}

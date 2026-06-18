@@ -123,6 +123,9 @@ class AgentSession:
         # A repeat click on the SAME index is intercepted — force the eyes + a nudge —
         # instead of re-firing a click that already did nothing (the classic stuck loop).
         self._click_noeffect_idx: int | None = None
+        # How many times the pre-done verifier has rejected a 'done' this run. Capped so
+        # a stubborn verifier can never trap the agent (the 3rd done goes through).
+        self._done_rejections = 0
 
     # Sensitive actions we never auto-confirm — pause for a human first. The
     # phrase list covers English and Indonesian site labels to keep it useful on
@@ -291,6 +294,7 @@ class AgentSession:
         self.shots = []
         self._scroll_stuck_dir = None
         self._click_noeffect_idx = None
+        self._done_rejections = 0
         # Load short-term memory for this thread (earlier tasks → context).
         self.thread_id = store.norm(thread_id)
         self.thread_memory = store.load(self.thread_id) if self.thread_id else []
@@ -448,8 +452,29 @@ class AgentSession:
                 action = decision.get("action")
 
                 if action == "done":
+                    answer = str(decision.get("answer", "(done)"))
+                    # VERIFIER — a strict QA pass before we actually finish. Catches a
+                    # premature/wrong 'done' (gave up, collected too few, blank answer,
+                    # wandered) and feeds the gap back so the agent keeps working instead
+                    # of stopping. Smart-mode only (fast mode trades accuracy for speed),
+                    # and capped at 2 rejections so it can never trap the agent in a loop.
+                    if self.smart and self._done_rejections < 2:
+                        summary = (f"{len(self.data_rows)} row(s) collected"
+                                   + (f", columns={self.data_columns}" if self.data_columns else "")
+                                   + (f", exported {self.last_export['filename']}" if self.last_export else ", nothing exported"))
+                        try:
+                            v = llm.verify_done(self.task, obs, answer, summary, self.logs)
+                        except Exception as e:  # noqa: BLE001 — never let QA block finishing
+                            v = {"complete": True, "reason": f"verifier error: {e}", "todo": ""}
+                        if not v.get("complete", True):
+                            self._done_rejections += 1
+                            self._log("result", "✗ not done yet — " + (v.get("reason", "") or "")
+                                      + ((" → " + v["todo"]) if v.get("todo") else ""))
+                            continue  # keep working; do NOT finish
+                        if v.get("reason"):
+                            self._log("info", f"✓ verifier: {v['reason']}")
                     self._save_pending()  # don't lose data if the model forgot to export
-                    self.result = str(decision.get("answer", "(done)"))
+                    self.result = answer
                     self._remember()
                     self.state = "done"
                     self._log("done", self.result)
