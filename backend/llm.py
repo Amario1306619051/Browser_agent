@@ -54,6 +54,7 @@ _SYSTEM = (
     "- {\"action\":\"request_manual\",\"reason\":\"...\"}             hand control to the human\n"
     "- {\"action\":\"record_rows\",\"rows\":[{\"col\":\"val\",...}]}    collect data rows for a table/CSV/Excel\n"
     "- {\"action\":\"export\",\"format\":\"xlsx|csv\",\"filename\":\"...\",\"columns\":[...]}  write the collected rows to a file\n"
+    "- {\"action\":\"write_doc\",\"title\":\"...\",\"content\":\"...\",\"filename\":\"...\"}  write a Word .docx document you compose (for a report/summary/letter the task asks for; content may use #/##/### headings and - bullets)\n"
     "- {\"action\":\"screenshot\",\"index\":N,\"filename\":\"...\"}    save a PNG of element N (omit index = current view; add \"full\":true for the whole page)\n"
     "- {\"action\":\"look\",\"question\":\"...\"}                      SEE the page — a vision model looks at a screenshot (with the numbered boxes) and answers your question\n"
     "- {\"action\":\"done\",\"success\":true,\"answer\":\"<result for the user>\"}  task finished\n\n"
@@ -329,8 +330,40 @@ def _memory_block(memory: list[dict] | None) -> str:
     )
 
 
+_PLAN_SYSTEM = (
+    "You are a planning assistant for a web-automation agent that drives a real browser. "
+    "Given the user's task, write a SHORT concrete plan — the ordered sub-steps to do it "
+    "(navigate, search, expand, scroll, collect, export, etc.). Rules: 3-7 steps max, ONE "
+    "line each, imperative, numbered. If the task is trivial, 1-2 steps is fine. No preamble, "
+    "no prose — just the numbered steps. Keep them general enough to adapt as the page reveals "
+    "itself (the agent re-plans nothing; it just follows this as a checklist)."
+)
+
+
+def make_plan(task: str, start_url: str = "") -> str:
+    """One-shot strategic plan made at the START of a run (the Planner agent). Returns a
+    short numbered checklist the decide() brain carries as context every step — so it
+    keeps the big picture and doesn't wander / stop early. Empty string on failure (the
+    agent just runs without a plan). thinking OFF: a plan is a cheap, reliable list."""
+    user = f"TASK: {task}\n" + (f"Starting URL: {start_url}\n" if start_url else "") + "\nWrite the numbered plan."
+    try:
+        resp = _client().chat.completions.create(
+            model=config.VLLM_MODEL,
+            messages=[{"role": "system", "content": _PLAN_SYSTEM},
+                      {"role": "user", "content": user}],
+            temperature=0.2,
+            max_tokens=500,
+            extra_body={"chat_template_kwargs": {"enable_thinking": False}},
+        )
+        return _strip(resp.choices[0].message.content or "").strip()[:1200]
+    except Exception as e:  # noqa: BLE001
+        log.warning("make_plan failed: %s", e)
+        return ""
+
+
 def decide(task: str, obs: dict, logs: list[dict], memory: list[dict] | None = None,
-           think: bool = True, vision: str = "", vision_available: bool = True) -> dict:
+           think: bool = True, vision: str = "", vision_available: bool = True,
+           plan: str = "") -> dict:
     """Ask the model for the next action. Returns the parsed JSON dict.
     Raises on repeated failure so the agent loop can log + skip the step.
 
@@ -360,10 +393,14 @@ def decide(task: str, obs: dict, logs: list[dict], memory: list[dict] | None = N
             "NOTE: the 'look' action is DISABLED right now — do not use it; rely on the "
             "page text + element list below.\n\n"
         )
+    plan_block = (f"YOUR PLAN (made at the start — follow it, tick steps off, adapt if the page "
+                  f"differs; don't call done until the plan is actually achieved):\n{plan.strip()}\n\n"
+                  if plan and plan.strip() else "")
     user = (
         _memory_block(memory)
         + f"TASK: {task}\n\n"
-        f"CURRENT PAGE\nURL: {obs.get('url','')}\nTitle: {obs.get('title','')}\n"
+        + plan_block
+        + f"CURRENT PAGE\nURL: {obs.get('url','')}\nTitle: {obs.get('title','')}\n"
         f"scroll {obs.get('scrollY',0)} / {obs.get('scrollH',0)} px\n\n"
         f"VISIBLE PAGE TEXT (truncated):\n{(obs.get('text') or '')[:2500]}\n\n"
         f"INTERACTIVE ELEMENTS (index: tag \"label\"):\n{_elements_block(obs.get('elements', []), obs.get('url', ''))}\n\n"

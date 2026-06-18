@@ -62,6 +62,56 @@ def save_image(data: bytes, filename: str = "shot", ext: str = "png") -> dict:
     return {"filename": path.name, "url": f"/output/{path.name}"}
 
 
+def save_doc(title: str, content: str, filename: str = "document", fmt: str = "docx") -> dict:
+    """Write a prose DOCUMENT the brain composed (the DOCX agent) — a .docx via
+    python-docx, with a light markdown pass (#/##/### headings, -/* bullets, else
+    paragraphs). Falls back to .md if python-docx isn't installed, so the content is
+    never lost. Never overwrites. Returns {filename, url, format}."""
+    config.OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    name = _safe_name(filename, "document")
+    fmt = (fmt or "docx").lower()
+    if fmt == "docx":
+        try:
+            from docx import Document  # noqa: F401
+        except ImportError:
+            fmt = "md"  # graceful fallback — never lose the document
+
+    ext = "docx" if fmt == "docx" else "md"
+    path = config.OUTPUT_DIR / f"{name}.{ext}"
+    i = 2
+    while path.exists():
+        path = config.OUTPUT_DIR / f"{name}_{i}.{ext}"
+        i += 1
+
+    if fmt == "docx":
+        from docx import Document
+
+        doc = Document()
+        if title:
+            doc.add_heading(str(title), level=0)
+        for raw in (content or "").splitlines():
+            s = raw.rstrip()
+            if not s.strip():
+                continue
+            st = s.lstrip()
+            if st.startswith("### "):
+                doc.add_heading(st[4:], level=3)
+            elif st.startswith("## "):
+                doc.add_heading(st[3:], level=2)
+            elif st.startswith("# "):
+                doc.add_heading(st[2:], level=1)
+            elif st.startswith(("- ", "* ")):
+                doc.add_paragraph(st[2:], style="List Bullet")
+            else:
+                doc.add_paragraph(s)
+        doc.save(str(path))
+    else:
+        body = (f"# {title}\n\n" if title else "") + (content or "")
+        path.write_text(body, encoding="utf-8")
+
+    return {"filename": path.name, "url": f"/output/{path.name}", "format": ext}
+
+
 def write_table(rows: list[dict], filename: str, fmt: str = "xlsx", columns=None) -> dict:
     """Write `rows` to output/<name>.<fmt>. Returns {filename, rows, columns, url, format}."""
     rows = [r for r in (rows or []) if isinstance(r, dict)]

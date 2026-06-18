@@ -64,6 +64,8 @@ def _fmt_action(d: dict, obs: dict | None = None) -> str:
         return f"record {len(d.get('rows') or [])} row(s)"
     if a == "export":
         return f"export {d.get('format', 'xlsx')}: {d.get('filename', 'export')}"
+    if a == "write_doc":
+        return f"write_doc: {d.get('filename', 'document')} ({d.get('title', '')})"
     if a == "screenshot":
         if d.get("index") is not None:
             return f"screenshot element [{d.get('index')}]"
@@ -101,6 +103,7 @@ class AgentSession:
         self.thread_count = 0
         self.unlimited = False  # ignore the MAX_STEPS cap for this run
         self.smart = True       # LLM thinking ON (smarter, slower)
+        self.plan = ""          # strategic checklist from the Planner agent (smart mode)
         # Vision ("eyes"): let the text model call `look` to SEE the page via the VL
         # model. last_vision holds the most recent observation, tagged with its step
         # so decide() only feeds it forward while it's still fresh (and it's cleared
@@ -315,6 +318,16 @@ class AgentSession:
             except Exception as e:  # noqa: BLE001
                 self._log("error", f"Failed to open {start_url}: {e}")
 
+        # PLANNER — one strategic plan at the start (smart mode only; fast mode stays
+        # quick). The brain carries it as context every step so it keeps the big picture
+        # and doesn't wander or stop early on long tasks. Off-thread (blocking HTTP) and
+        # best-effort: a failed plan just means the agent runs without one.
+        self.plan = ""
+        if self.smart:
+            self.plan = await asyncio.to_thread(llm.make_plan, self.task, start_url or "")
+            if self.plan:
+                self._log("info", "🗺️ Plan:\n" + self.plan)
+
         self._runner = asyncio.create_task(self._loop())
 
     # Expand/truncation controls whose presence means the on-screen text the task
@@ -412,6 +425,18 @@ class AgentSession:
                     break
 
                 self.step += 1
+                # Watchdog: if Chromium crashed / got OOM-killed, relaunch it and return
+                # to where we were — instead of erroring every step until a manual restart.
+                try:
+                    if await self.browser.ensure_alive():
+                        self._log("info", "🩺 browser had crashed — relaunched it")
+                        if self.last_url:
+                            try:
+                                await self.browser.goto(self.last_url)
+                            except Exception:  # noqa: BLE001
+                                pass
+                except Exception as e:  # noqa: BLE001
+                    self._log("error", f"browser recovery failed: {e}")
                 obs = await self.browser.observe()
                 self.last_url, self.last_title = obs.get("url", ""), obs.get("title", "")
 
@@ -439,7 +464,7 @@ class AgentSession:
                 # from on-demand vision above, not from dumbing the decision down.
                 try:
                     decision = llm.decide(self.task, obs, self.logs, self.thread_memory,
-                                          self.smart, vnote, self.vision)
+                                          self.smart, vnote, self.vision, self.plan)
                 except Exception as e:  # noqa: BLE001
                     self._log("error", f"LLM failed to decide an action: {e}")
                     await asyncio.sleep(1.0)
@@ -534,6 +559,18 @@ class AgentSession:
                         self._log("file", f"exported {ref['rows']} row(s) → {ref['filename']}")
                     except Exception as e:  # noqa: BLE001
                         self._log("error", f"export failed: {e}")
+                    continue
+
+                if action == "write_doc":
+                    try:
+                        ref = exporter.save_doc(
+                            decision.get("title", ""), decision.get("content", ""),
+                            decision.get("filename") or "document", decision.get("format") or "docx",
+                        )
+                        self.last_export = ref  # surface it as the downloadable artifact
+                        self._log("file", f"document saved → {ref['filename']}")
+                    except Exception as e:  # noqa: BLE001
+                        self._log("error", f"write_doc failed: {e}")
                     continue
 
                 if action == "screenshot":

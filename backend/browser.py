@@ -420,6 +420,40 @@ class Browser:
         except Exception as e:  # noqa: BLE001
             log.warning("screencast attach failed: %s", e)
 
+    async def ensure_alive(self) -> bool:
+        """Self-heal a crashed / OOM-killed Chromium. A dead context otherwise leaves
+        _started=True with a dead page, and the loop then errors EVERY step forever until
+        a manual restart (the OOM symptom). Cheap liveness probe (a trivial evaluate);
+        only when it's actually dead do we tear the corpse down — closing the context and
+        stopping Playwright so we never leak a second driver/Chromium — and relaunch. The
+        persistent .profile means login / Cloudflare clearance survive. Returns True iff a
+        relaunch happened (the caller re-navigates to where it was)."""
+        if not self._started:
+            return False
+        try:
+            if self.page is not None and not self.page.is_closed():
+                await self.page.evaluate("1")
+                return False  # alive
+        except Exception:  # noqa: BLE001 — dead context / crashed page
+            pass
+        log.warning("Chromium appears dead — relaunching")
+        await self._stop_screencast()
+        try:
+            if self._ctx:
+                await self._ctx.close()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            if self._pw:
+                await self._pw.stop()
+        except Exception:  # noqa: BLE001
+            pass
+        self._ctx = self.page = self._pw = None
+        self.latest_frame_b64 = None
+        self._started = False
+        await self.start()  # _channel is cached, so it reuses the same browser channel
+        return True
+
     async def observe(self) -> dict:
         # Wait for load OUTSIDE the lock so a slow page can't hold it for 8s.
         try:
