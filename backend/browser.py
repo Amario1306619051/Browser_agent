@@ -222,9 +222,13 @@ class Browser:
     # settle pause afterwards (slower = smaller jumps + longer waits so lazy content
     # loads and nothing is skipped).
     SCROLL_PROFILES = {
-        "slow":   {"amount": 400,  "steps": 8, "wait": 90, "settle": 1100},
-        "medium": {"amount": 700,  "steps": 6, "wait": 70, "settle": 500},
-        "fast":   {"amount": 1100, "steps": 5, "wait": 45, "settle": 200},
+        # Retuned for speed: trimmed the settle dead-time (the biggest perceived lag) and
+        # bumped the distance so each scroll covers more ground → fewer scroll steps →
+        # fewer ~12s decide() calls, which is what actually makes "scrolling a feed" slow.
+        # Stepped scrollBy still fires scroll events so lazy-load/infinite-scroll triggers.
+        "slow":   {"amount": 500,  "steps": 6, "wait": 70, "settle": 600},   # ~1020ms (was 1820)
+        "medium": {"amount": 900,  "steps": 5, "wait": 50, "settle": 300},   # ~550ms  (was 920)
+        "fast":   {"amount": 1500, "steps": 4, "wait": 30, "settle": 150},   # ~270ms  (was 425)
     }
 
     def __init__(self) -> None:
