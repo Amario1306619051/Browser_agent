@@ -67,7 +67,12 @@ _OBSERVE_JS = r"""
     if (el.disabled || el.getAttribute('aria-disabled') === 'true') continue;  // ARIA-disabled too; ignore 'false'/null
     const r = el.getBoundingClientRect();
     if (r.width < 5 || r.height < 5) continue;
-    if (r.bottom < 0 || r.top > vh || r.right < 0 || r.left > vw) continue;
+    // Capture a BAND, not just the strict viewport: ~0.3 screen above → ~1.6 screens
+    // below. The agent gets more actionable elements per observe (measured ~+40% on
+    // medium pages) → fewer scroll steps → fewer ~12s decides. Off-screen boxes are
+    // auto-hidden by the rAF loop, so the overlay/vision stay clean; clicking a
+    // below-fold index still works (_robust_click scrolls it into view first).
+    if (r.bottom < -0.3 * vh || r.top > 1.6 * vh || r.right < 0 || r.left > vw) continue;
     const cs = getComputedStyle(el);
     if (cs.visibility === 'hidden' || cs.display === 'none' || cs.opacity === '0') continue;
 
@@ -539,7 +544,7 @@ class Browser:
         async with self._lock:
             self._sync_page()
             await self.page.evaluate(
-                "() => { const o = document.getElementById('__ai_overlay__'); if (o) o.style.display = 'none'; }"
+                "() => { for (const id of ['__ai_overlay__','__ai_cursor__']) { const o = document.getElementById(id); if (o) o.style.display = 'none'; } }"
             )
             try:
                 if index is not None:
@@ -565,8 +570,35 @@ class Browser:
                 return await self.page.screenshot(type="png", full_page=bool(full))
             finally:
                 await self.page.evaluate(
-                    "() => { const o = document.getElementById('__ai_overlay__'); if (o) o.style.display = ''; }"
+                    "() => { for (const id of ['__ai_overlay__','__ai_cursor__']) { const o = document.getElementById(id); if (o) o.style.display = ''; } }"
                 )
+
+    # Synthetic AI cursor: a neon dot that glides to the element about to be clicked, so
+    # the user watching the stream can SEE where the agent acts (real OS cursor isn't in
+    # the screencast). Injected once, persists across observes (observe only removes
+    # #__ai_overlay__), re-created after a navigation. pointer-events:none so it never
+    # intercepts a click. Hidden during capture() so it doesn't pollute screenshots.
+    _CURSOR_JS = r"""
+    (el) => {
+      const r = el.getBoundingClientRect();
+      const x = r.left + r.width / 2, y = r.top + r.height / 2;
+      let c = document.getElementById('__ai_cursor__');
+      if (!c) {
+        c = document.createElement('div');
+        c.id = '__ai_cursor__';
+        c.style.cssText = 'position:fixed;z-index:2147483646;pointer-events:none;left:0;top:0;' +
+          'width:20px;height:20px;margin:-10px 0 0 -10px;border-radius:50%;' +
+          'background:rgba(232,255,58,0.30);border:2px solid #E8FF3A;' +
+          'box-shadow:0 0 10px 2px rgba(232,255,58,0.55);' +
+          'transition:left .2s ease-out, top .2s ease-out, transform .12s ease-out;';
+        (document.body || document.documentElement).appendChild(c);
+      }
+      c.style.display = '';
+      c.style.left = x + 'px'; c.style.top = y + 'px';
+      c.style.transform = 'scale(1.5)';
+      setTimeout(() => { const e = document.getElementById('__ai_cursor__'); if (e) e.style.transform = 'scale(1)'; }, 130);
+    }
+    """
 
     async def _robust_click(self, loc) -> str:
         """Click that survives elements which RESOLVE but never become 'actionable'.
@@ -580,6 +612,11 @@ class Browser:
         try:
             await loc.scroll_into_view_if_needed(timeout=2500)
         except Exception:  # noqa: BLE001
+            pass
+        try:  # glide the visible AI cursor onto the target so the user sees the click
+            await loc.evaluate(self._CURSOR_JS)
+            await self.page.wait_for_timeout(200)
+        except Exception:  # noqa: BLE001 — cursor is cosmetic; never block the click
             pass
         try:
             await loc.click(timeout=4000)
