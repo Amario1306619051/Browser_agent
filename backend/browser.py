@@ -266,6 +266,13 @@ class Browser:
             args=[
                 "--disable-blink-features=AutomationControlled",
                 "--no-sandbox",
+                # Low-memory flags — this box is 15GiB with systemd-oomd; a heavy feed
+                # already got OOM-killed once. These cut Chromium's footprint. (NOT a V8
+                # --max-old-space-size cap: that crashes renderers on heavy pages.)
+                "--disable-dev-shm-usage",       # use /tmp not the tiny /dev/shm → fewer OOM crashes
+                "--disable-extensions",
+                "--disable-background-networking",
+                "--disk-cache-size=33554432",     # 32 MB cache ceiling
             ],
             ignore_default_args=["--enable-automation"],
             user_agent=config.USER_AGENT or None,
@@ -735,6 +742,85 @@ class Browser:
                     await self._settle(url0)
                     self._sync_page()
                 return f"typed into [{i}]: {text!r}" + (" + Enter" if d.get("submit") else "")
+
+            if a == "fill_form":
+                # Fill MANY text fields in ONE action → one decide instead of one per
+                # field (a 5-field form goes from ~60s to ~one step). Per-field errors
+                # are collected, not fatal, so a bad field doesn't lose the whole batch.
+                fields = d.get("fields") or []
+                url0 = self.page.url
+                done, errs = [], []
+                for f in fields:
+                    try:
+                        i = int(f["index"])
+                    except (KeyError, TypeError, ValueError):
+                        errs.append(f"bad field {f!r}"); continue
+                    text = str(f.get("text", ""))
+                    loc = self.page.locator(f'[data-ai-index="{i}"]').first
+                    try:
+                        await self._robust_click(loc)  # focus + move the visible cursor
+                        fillable = await loc.evaluate(
+                            "el => { const t = el.tagName.toLowerCase();"
+                            " return t === 'input' || t === 'textarea' || el.isContentEditable; }")
+                        if not fillable:
+                            errs.append(f"[{i}] not a text field (use select_option/click)"); continue
+                        await loc.fill(text)
+                        done.append(f"[{i}]={text!r}")
+                    except Exception as e:  # noqa: BLE001
+                        errs.append(f"[{i}] {str(e)[:40]}")
+                submitted = ""
+                if d.get("submit") and (done or d.get("submit_index") is not None):
+                    try:
+                        si = d.get("submit_index")
+                        if si is not None:
+                            await self._robust_click(self.page.locator(f'[data-ai-index="{int(si)}"]').first)
+                        else:
+                            last = int(fields[-1]["index"])
+                            await self.page.locator(f'[data-ai-index="{last}"]').first.press("Enter")
+                        await self._settle(url0)
+                        submitted = " + submitted"
+                    except Exception as e:  # noqa: BLE001
+                        errs.append(f"submit: {str(e)[:40]}")
+                self._sync_page()
+                msg = f"filled {len(done)}/{len(fields)} field(s){submitted}"
+                if done:
+                    msg += " — " + ", ".join(done)
+                if errs:
+                    msg += " | ERRORS: " + "; ".join(errs)
+                return msg
+
+            if a == "select_option":
+                i = int(d["index"])
+                val = str(d.get("value", ""))
+                loc = self.page.locator(f'[data-ai-index="{i}"]').first
+                try:  # try by label first (what the model sees), then by value
+                    await loc.select_option(label=val)
+                except Exception:  # noqa: BLE001
+                    await loc.select_option(val)
+                await self._settle(self.page.url)
+                self._sync_page()
+                return f"selected {val!r} in [{i}]"
+
+            if a == "pick_date":
+                i = int(d["index"])
+                date = str(d.get("date", ""))
+                loc = self.page.locator(f'[data-ai-index="{i}"]').first
+                await self._robust_click(loc)
+                await loc.fill(date)  # native <input type=date> takes YYYY-MM-DD
+                return f"set date {date!r} in [{i}]"
+
+            if a == "wait_for":
+                text = str(d.get("text", "")).strip()
+                if not text:
+                    s = max(0.0, min(float(d.get("seconds", 2)), 15.0))
+                    await self.page.wait_for_timeout(int(s * 1000))
+                    return f"waited {s}s"
+                try:
+                    # Poll for the text (get_by_text handles it appearing after XHR/render).
+                    await self.page.get_by_text(text, exact=False).first.wait_for(timeout=12000)
+                    return f"'{text[:50]}' appeared"
+                except Exception:  # noqa: BLE001
+                    return f"'{text[:50]}' did NOT appear within 12s — it may not be on this page; try something else"
 
             if a == "scroll":
                 prof = self.SCROLL_PROFILES.get(self.scroll_speed, self.SCROLL_PROFILES["medium"])

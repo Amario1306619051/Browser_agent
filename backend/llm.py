@@ -48,6 +48,10 @@ _SYSTEM = (
     "- {\"action\":\"navigate\",\"url\":\"https://...\"}            open a URL\n"
     "- {\"action\":\"click\",\"index\":N}                           click element N\n"
     "- {\"action\":\"type\",\"index\":N,\"text\":\"...\",\"submit\":true}  type into field N (submit = press Enter)\n"
+    "- {\"action\":\"fill_form\",\"fields\":[{\"index\":N,\"text\":\"...\"},...],\"submit\":true,\"submit_index\":M}  fill MANY text fields in ONE step (fast — no re-think per field); submit_index = button to click, or submit:true presses Enter on the last field\n"
+    "- {\"action\":\"select_option\",\"index\":N,\"value\":\"...\"}       pick an option in a <select> dropdown by its visible label/value (type does NOT work on <select>)\n"
+    "- {\"action\":\"pick_date\",\"index\":N,\"date\":\"YYYY-MM-DD\"}      set a date-input field (e.g. a ticket departure date)\n"
+    "- {\"action\":\"wait_for\",\"text\":\"...\"}                        wait until some TEXT appears on the page (use instead of a fixed wait when results/content are loading)\n"
     "- {\"action\":\"scroll\",\"direction\":\"down|up\",\"amount\":1200,\"wait\":1}  scroll (amount px & wait s OPTIONAL/adaptive). On a long feed/list to COVER GROUND, jump BIG (amount ~1200-2000) — fewer scrolls = faster; use small amounts only when carefully reading one item\n"
     "- {\"action\":\"go_back\"}                                      browser back\n"
     "- {\"action\":\"wait\",\"seconds\":2}                            wait for the page to settle\n"
@@ -104,6 +108,10 @@ _SYSTEM = (
     "- Use ONLY element indices that appear in the current list. The list is rebuilt "
     "every turn — never reuse an old index.\n"
     "- One clear step at a time. After typing a search query, set submit:true.\n"
+    "- Filling a FORM (login, sign-up, checkout, a search with several fields)? Use ONE "
+    "fill_form with ALL the text fields at once — do NOT type them one per step (that's slow). "
+    "For a <select> dropdown use select_option; for a date field use pick_date (both separate "
+    "from fill_form). After submitting, use wait_for the results text instead of a blind wait.\n"
     "- If you see a CAPTCHA, Cloudflare 'verify you are human', a bot-check, or a "
     "login wall you cannot pass, DO NOT try to solve it — return request_manual with "
     "a short reason. A human will solve it and resume you.\n"
@@ -328,6 +336,18 @@ def _validate(decision: dict, obs: dict) -> None:
                     usable = True
             if not usable:
                 raise ValueError("record_rows row has no usable values — give each column the item's real text or a valid {\"href_of\"/\"shot_of\": N}")
+    elif action == "fill_form":
+        fields = decision.get("fields")
+        if not isinstance(fields, list) or not fields:
+            raise ValueError("action 'fill_form' needs a non-empty 'fields' array of {index, text}")
+        for f in fields:
+            fi = f.get("index") if isinstance(f, dict) else None
+            if isinstance(fi, bool) or not isinstance(fi, int) or fi not in by_idx:
+                raise ValueError(f"fill_form field index {fi!r} is not a current element index")
+    elif action in ("select_option", "pick_date"):
+        idx = decision.get("index")
+        if isinstance(idx, bool) or not isinstance(idx, int) or idx not in by_idx:
+            raise ValueError(f"action '{action}' has invalid/out-of-range index {idx!r}")
 
 
 def _memory_block(memory: list[dict] | None) -> str:

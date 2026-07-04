@@ -52,6 +52,15 @@ def _fmt_action(d: dict, obs: dict | None = None) -> str:
         lbl = _lbl(d.get("index"))
         tgt = f"[{d.get('index')}]" + (f' "{lbl}"' if lbl else "")
         return f'type {tgt} "{d.get("text", "")}"' + (" + Enter" if d.get("submit") else "")
+    if a == "fill_form":
+        n = len(d.get("fields") or [])
+        return f"fill_form {n} field(s)" + (" + submit" if d.get("submit") else "")
+    if a == "select_option":
+        return f'select [{d.get("index")}] = "{d.get("value", "")}"'
+    if a == "pick_date":
+        return f'pick_date [{d.get("index")}] = {d.get("date", "")}'
+    if a == "wait_for":
+        return f'wait_for: {d.get("text", d.get("seconds", ""))}'
     if a == "scroll":
         return f"scroll {d.get('direction', 'down')}"
     if a == "wait":
@@ -538,6 +547,7 @@ class AgentSession:
                                 (str(k), " ".join(str(v).split()).casefold()) for k, v in r.items()
                                 if not (isinstance(v, dict) and "shot_of" in v)
                             ))
+                            sig = hash(sig)  # store the hash, not the full row copy (RAM on long scrapes)
                             if sig in self._row_seen:  # dedupe re-records across scrolls
                                 dup += 1
                                 continue
