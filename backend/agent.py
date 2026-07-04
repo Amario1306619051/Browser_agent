@@ -501,9 +501,15 @@ class AgentSession:
                     # of stopping. Smart-mode only (fast mode trades accuracy for speed),
                     # and capped at 2 rejections so it can never trap the agent in a loop.
                     if self.smart and self._done_rejections < 2:
+                        # The summary must cover EVERY artifact type, or the verifier
+                        # wrongly rejects a finished task (it once saw "0 rows, nothing
+                        # exported" on a screenshot task — while 6 PNGs sat saved — and
+                        # sent the agent in circles until the step limit).
                         summary = (f"{len(self.data_rows)} row(s) collected"
                                    + (f", columns={self.data_columns}" if self.data_columns else "")
-                                   + (f", exported {self.last_export['filename']}" if self.last_export else ", nothing exported"))
+                                   + (f", exported {self.last_export['filename']}" if self.last_export else ", nothing exported")
+                                   + (f", {len(self.shots)} screenshot file(s) SAVED: "
+                                      f"{[s.get('filename') for s in self.shots[-8:]]}" if self.shots else ""))
                         try:
                             v = llm.verify_done(self.task, obs, answer, summary, self.logs)
                         except Exception as e:  # noqa: BLE001 — never let QA block finishing
@@ -541,10 +547,18 @@ class AgentSession:
                             # Normalize each value (casefold + collapse all whitespace,
                             # incl. NBSP) so trivial variance across scrolls — a double
                             # space, a stray \xa0, different casing — doesn't slip a
-                            # duplicate row through. Only the SIGNATURE is normalized;
+                            # duplicate row through. URL-ish values also drop ?query/#frag:
+                            # marketplace links carry per-pageload tracking params
+                            # (search_id etc.), so a re-record after re-navigation looked
+                            # "new" and duplicated rows. Only the SIGNATURE is normalized;
                             # the original row is what gets appended.
+                            def _norm_cell(v):
+                                s = " ".join(str(v).split()).casefold()
+                                if s.startswith(("http://", "https://")):
+                                    s = s.split("#", 1)[0].split("?", 1)[0]
+                                return s
                             sig = tuple(sorted(
-                                (str(k), " ".join(str(v).split()).casefold()) for k, v in r.items()
+                                (str(k), _norm_cell(v)) for k, v in r.items()
                                 if not (isinstance(v, dict) and "shot_of" in v)
                             ))
                             sig = hash(sig)  # store the hash, not the full row copy (RAM on long scrapes)
