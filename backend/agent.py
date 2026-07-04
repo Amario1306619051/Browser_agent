@@ -425,9 +425,12 @@ class AgentSession:
 
     async def _loop(self) -> None:
         try:
-            # Unlimited mode: huge cap so the loop runs until done / stop / error.
-            cap = 10 ** 9 if self.unlimited else config.MAX_STEPS
-            for _ in range(cap):
+            # Step window: the agent must NEVER terminate on its own (user rule) — when
+            # the window is exhausted it PAUSES for the human instead of auto-stopping.
+            # Resume grants a fresh window; Stop ends the run. Unlimited = effectively ∞.
+            window = 10 ** 9 if self.unlimited else config.MAX_STEPS
+            used = 0
+            while True:
                 # Manual-mode / pause gate. Loop only blocks here, between steps,
                 # so the page is never touched while the human drives it.
                 if not self.ai_enabled.is_set():
@@ -437,9 +440,19 @@ class AgentSession:
                     if self._stop:
                         break
                     self.state = "running"
+                    used = 0  # a human resume grants a fresh step window
                     self._log("info", "▶ AI mode resumed.")
                 if self._stop:
                     break
+                if used >= window:
+                    # Window exhausted → hand control to the human, don't self-stop.
+                    self._save_pending()  # keep gathered data safe meanwhile
+                    self.ai_enabled.clear()
+                    self._log("manual", f"⏸ Sudah {window} langkah dan tugas belum selesai — AI dijeda "
+                                        "(tidak berhenti sendiri). Klik Resume AI untuk lanjut "
+                                        f"{window} langkah lagi, atau Stop untuk mengakhiri.")
+                    continue
+                used += 1
 
                 self.step += 1
                 # Watchdog: if Chromium crashed / got OOM-killed, relaunch it and return
@@ -740,11 +753,8 @@ class AgentSession:
                         self._click_noeffect_idx = None
                 except Exception as e:  # noqa: BLE001
                     self._log("error", f"Action failed: {e}")
-            else:
-                self._save_pending()
-                self.result = self.result or f"Auto-stopped: reached the {config.MAX_STEPS}-step limit before the task finished."
-                self._remember()
-                self._log("info", self.result)
+            # (no auto-stop branch: the while-loop only exits via user Stop or `done` —
+            # a run never terminates on its own; the step window pauses instead.)
 
             if self._stop:
                 self._save_pending()  # stopping mid-run still saves what was gathered
