@@ -556,6 +556,11 @@ class AgentSession:
                                 s = " ".join(str(v).split()).casefold()
                                 if s.startswith(("http://", "https://")):
                                     s = s.split("#", 1)[0].split("?", 1)[0]
+                                else:
+                                    # Marketplace listings render volatile bracketed tags
+                                    # ("[FS] ", "[PROMO] ") inconsistently across loads —
+                                    # the same product then re-records under a "new" name.
+                                    s = re.sub(r"^(\[[^\]]{1,24}\]\s*)+", "", s)
                                 return s
                             sig = tuple(sorted(
                                 (str(k), _norm_cell(v)) for k, v in r.items()
