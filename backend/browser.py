@@ -665,7 +665,9 @@ class Browser:
 
     async def _fingerprint(self) -> str | None:
         try:
-            return await self.page.evaluate(self._FINGERPRINT_JS)
+            # Hard 3s cap: evaluate() during a heavy navigation can otherwise hang for
+            # minutes (a click once took 192s wall-clock). No fingerprint beats a stall.
+            return await asyncio.wait_for(self.page.evaluate(self._FINGERPRINT_JS), timeout=3)
         except Exception:  # noqa: BLE001
             return None
 

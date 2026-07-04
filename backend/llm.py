@@ -265,7 +265,10 @@ def _elements_block(elements: list[dict], page_url: str = "") -> str:
 def _history_block(logs: list[dict]) -> str:
     # Include errors so the model can self-correct (e.g. after an out-of-range
     # index or a type into a non-fillable element).
-    relevant = [l for l in logs if l.get("kind") in ("action", "result", "manual", "error")]
+    # "file" is included so the model SEES that an export/screenshot/document action
+    # SUCCEEDED — leaving it out made file successes invisible in RECENT ACTIONS, and
+    # the model re-fired the same write_doc/screenshot in a loop (16 copies once).
+    relevant = [l for l in logs if l.get("kind") in ("action", "result", "file", "manual", "error")]
     recent = relevant[-12:]
     # Errors are the ONLY history lines that drive self-correction, so never let a
     # recent one fall off the 12-line window on a chatty stretch: pull any error from

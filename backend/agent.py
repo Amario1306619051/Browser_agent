@@ -138,6 +138,7 @@ class AgentSession:
         # No-progress guard: the direction of the last scroll that hit the end (page
         # didn't move). A repeat scroll the SAME way is short-circuited (see _loop).
         self._scroll_stuck_dir: str | None = None
+        self._scroll_skips = 0  # consecutive stuck-scroll skips (guard escapes after 2)
         # No-progress guard for clicks: the index of the last click that changed nothing.
         # A repeat click on the SAME index is intercepted — force the eyes + a nudge —
         # instead of re-firing a click that already did nothing (the classic stuck loop).
@@ -312,6 +313,7 @@ class AgentSession:
         self.done_items = []
         self.last_export = None
         self.shots = []
+        self._scroll_skips = 0
         self._scroll_stuck_dir = None
         self._click_noeffect_idx = None
         self._done_rejections = 0
@@ -695,9 +697,18 @@ class AgentSession:
                 if action == "scroll":
                     dirn = str(decision.get("direction", "down")).lower()
                     if self._scroll_stuck_dir == dirn:
-                        self._log("result", f"skipped scroll {dirn}: already at the end last time (page did not move) — "
-                                            "do something else now (expand/click an item, paginate, export, or done).")
-                        continue
+                        # One-shot escape: skip at most twice, then let the scroll run to
+                        # re-validate. Without this the guard trapped the model — 6 blocked
+                        # attempts in a row, each still burning a full decide (~25s each).
+                        self._scroll_skips += 1
+                        if self._scroll_skips <= 2:
+                            self._log("result", f"skipped scroll {dirn}: already at the end last time (page did not move) — "
+                                                "do something else (expand/click an item, click the site's More/Next link "
+                                                "to paginate, export, or done).")
+                            continue
+                        self._scroll_stuck_dir = None
+                        self._scroll_skips = 0
+                        self._log("result", "letting this scroll run to re-check the page (it may have changed).")
 
                 # No-progress guard for clicks: the model is about to re-click the exact
                 # element whose last click changed nothing → that path is a dead loop.
