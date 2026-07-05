@@ -836,22 +836,42 @@ class Browser:
 
             if a == "scroll":
                 prof = self.SCROLL_PROFILES.get(self.scroll_speed, self.SCROLL_PROFILES["medium"])
-                # Amount precedence: the user's FIXED setting wins when set (so "set the
-                # scroll px" is actually respected), else the model's adaptive amount,
-                # else the speed preset. (0 / unset falls through to the next.)
+                sign = -1 if str(d.get("direction", "down")).lower() == "up" else 1
+                # Multi-screen scroll: `screens: N` covers N viewports in ONE action —
+                # the expensive part of "scrolling a feed" is the ~15-30s decide between
+                # scrolls, so one decision must cover more ground. Micro-pauses between
+                # screens keep lazy-load/infinite-scroll firing.
+                screens = 0
                 try:
-                    amt = int(self.scroll_distance or d.get("amount") or prof["amount"])
+                    screens = max(0, min(int(d.get("screens") or 0), 5))
                 except (TypeError, ValueError):
-                    amt = self.scroll_distance or prof["amount"]
-                amt = max(50, min(abs(amt), 4000))
-                if str(d.get("direction", "down")).lower() == "up":
-                    amt = -amt
-                # Stepped (visibly animated) scroll of the correct scroll container.
+                    pass
                 moved = False
-                for _ in range(prof["steps"]):
-                    if await self.page.evaluate(_SCROLL_JS, amt / prof["steps"]):
-                        moved = True
-                    await self.page.wait_for_timeout(prof["wait"])
+                if screens:
+                    vh = await self.page.evaluate("() => window.innerHeight")
+                    chunk = sign * int(vh * 0.9)
+                    for k in range(screens):
+                        for _ in range(3):  # short animation per screen
+                            if await self.page.evaluate(_SCROLL_JS, chunk / 3):
+                                moved = True
+                            await self.page.wait_for_timeout(40)
+                        if k < screens - 1:
+                            await self.page.wait_for_timeout(250)  # let lazy content mount
+                    amt = chunk * screens
+                else:
+                    # Amount precedence: the user's FIXED setting wins when set (so "set the
+                    # scroll px" is actually respected), else the model's adaptive amount,
+                    # else the speed preset. (0 / unset falls through to the next.)
+                    try:
+                        amt = int(self.scroll_distance or d.get("amount") or prof["amount"])
+                    except (TypeError, ValueError):
+                        amt = self.scroll_distance or prof["amount"]
+                    amt = sign * max(50, min(abs(amt), 4000))
+                    # Stepped (visibly animated) scroll of the correct scroll container.
+                    for _ in range(prof["steps"]):
+                        if await self.page.evaluate(_SCROLL_JS, amt / prof["steps"]):
+                            moved = True
+                        await self.page.wait_for_timeout(prof["wait"])
                 # Settle pause precedence: the user's FIXED delay wins when set (so
                 # "set the delay myself" is respected), else the model's own "wait" (s),
                 # else the speed preset.
@@ -865,7 +885,8 @@ class Browser:
                 else:
                     settle = prof["settle"]
                 await self.page.wait_for_timeout(settle)
-                return (f"scrolled {amt}px ({self.scroll_speed})"
+                what = f"scrolled {screens} screen(s) (~{amt}px)" if screens else f"scrolled {amt}px ({self.scroll_speed})"
+                return (what
                         + ("" if moved else " — page did NOT move (likely the end / nothing more to load)"))
 
             if a == "go_back":
