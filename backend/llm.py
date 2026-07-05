@@ -101,7 +101,9 @@ _SYSTEM = (
     "same card link. The system screenshots element N (auto-expanding to the product card if "
     "you pick something too small), saves it, and embeds the image in the Excel file. Use this "
     "ONLY when the user wants the actual picture; for an image URL use {\"href_of\": N}.\n"
-    "- Only record items you haven't recorded yet — after scrolling, record the NEW items.\n"
+    "- Only record items you haven't recorded yet — after scrolling, record the NEW items. "
+    "Elements marked ✓rec are ALREADY in your table: skip them; record only unmarked items. "
+    "If everything relevant on screen is ✓rec, scroll or go to the next page first.\n"
     "- Record AT MOST 5 items per record_rows call (fewer is fine). Recording too many "
     "at once makes the JSON response too long and it gets cut off — use several smaller "
     "record_rows calls across steps instead.\n"
@@ -227,7 +229,13 @@ def _is_noise_href(href: str, page_url: str) -> bool:
     return False
 
 
-def _elements_block(elements: list[dict], page_url: str = "") -> str:
+def _norm_url(u: str) -> str:
+    """Same normalization the dedup signature uses for URLs (strip ?query/#frag,
+    casefold) so the ✓rec marker and dedup agree on what 'already recorded' means."""
+    return (u or "").split("#", 1)[0].split("?", 1)[0].strip().casefold()
+
+
+def _elements_block(elements: list[dict], page_url: str = "", recorded_urls: set | None = None) -> str:
     # Count repeated labels so identical controls ("Apply" ×10, "Beli" on every card)
     # get a (#k/N) ordinal in DOM order — a textual tiebreaker so the model can pick
     # the RIGHT one (and the order lines up with the numbered vision boxes).
@@ -258,6 +266,11 @@ def _elements_block(elements: list[dict], page_url: str = "") -> str:
         act = (e.get("act") or "").strip()
         if act:
             line += f" [{act}]"
+        # Already-recorded marker: this link's URL is in the collected table. Makes
+        # "which items are NEW" visible — without it the model re-recorded the same
+        # visible batch for 10+ steps (it had no way to tell new from done).
+        if recorded_urls and href and _norm_url(href) in recorded_urls:
+            line += " ✓rec"
         lines.append(line)
     return "\n".join(lines) or "(no interactive elements found)"
 
@@ -405,7 +418,8 @@ def make_plan(task: str, start_url: str = "") -> str:
 
 def decide(task: str, obs: dict, logs: list[dict], memory: list[dict] | None = None,
            think: bool = True, vision: str = "", vision_available: bool = True,
-           plan: str = "", done_items: list[str] | None = None) -> dict:
+           plan: str = "", done_items: list[str] | None = None,
+           recorded_urls: set | None = None) -> dict:
     """Ask the model for the next action. Returns the parsed JSON dict.
     Raises on repeated failure so the agent loop can log + skip the step.
 
@@ -453,7 +467,7 @@ def decide(task: str, obs: dict, logs: list[dict], memory: list[dict] | None = N
         + f"CURRENT PAGE\nURL: {obs.get('url','')}\nTitle: {obs.get('title','')}\n"
         f"scroll {obs.get('scrollY',0)} / {obs.get('scrollH',0)} px\n\n"
         f"VISIBLE PAGE TEXT (truncated):\n{(obs.get('text') or '')[:2500]}\n\n"
-        f"INTERACTIVE ELEMENTS (index: tag \"label\"):\n{_elements_block(obs.get('elements', []), obs.get('url', ''))}\n\n"
+        f"INTERACTIVE ELEMENTS (index: tag \"label\"):\n{_elements_block(obs.get('elements', []), obs.get('url', ''), recorded_urls)}\n\n"
         + vision_block
         + f"RECENT ACTIONS:\n{_history_block(logs)}\n\n"
         "Reply with ONE JSON action object now."

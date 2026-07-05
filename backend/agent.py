@@ -139,6 +139,7 @@ class AgentSession:
         # didn't move). A repeat scroll the SAME way is short-circuited (see _loop).
         self._scroll_stuck_dir: str | None = None
         self._scroll_skips = 0  # consecutive stuck-scroll skips (guard escapes after 2)
+        self._dupe_records = 0  # consecutive record_rows batches that were ALL dupes
         # No-progress guard for clicks: the index of the last click that changed nothing.
         # A repeat click on the SAME index is intercepted — force the eyes + a nudge —
         # instead of re-firing a click that already did nothing (the classic stuck loop).
@@ -314,6 +315,7 @@ class AgentSession:
         self.last_export = None
         self.shots = []
         self._scroll_skips = 0
+        self._dupe_records = 0
         self._scroll_stuck_dir = None
         self._click_noeffect_idx = None
         self._done_rejections = 0
@@ -495,8 +497,13 @@ class AgentSession:
                 # agent noticeably worse at picking the right action. The speedup comes
                 # from on-demand vision above, not from dumbing the decision down.
                 try:
+                    # URLs already in the table → ✓rec markers on matching elements, so
+                    # the model can SEE which visible items are already recorded.
+                    recorded_urls = {llm._norm_url(v) for r in self.data_rows for v in r.values()
+                                     if isinstance(v, str) and v.startswith(("http://", "https://"))} or None
                     decision = llm.decide(self.task, obs, self.logs, self.thread_memory,
-                                          self.smart, vnote, self.vision, self.plan, self.done_items)
+                                          self.smart, vnote, self.vision, self.plan, self.done_items,
+                                          recorded_urls)
                 except Exception as e:  # noqa: BLE001
                     self._log("error", f"LLM failed to decide an action: {e}")
                     await asyncio.sleep(1.0)
@@ -549,6 +556,15 @@ class AgentSession:
                     continue  # top of loop handles overlay-clear + wait
 
                 if action == "record_rows":
+                    # Hard no-progress guard: two all-dupe batches in a row means the
+                    # model is re-reading the same screen — a third record is a wasted
+                    # ~25s step. Skip it and demand a scroll/paginate first (one-shot).
+                    if self._dupe_records >= 2:
+                        self._dupe_records = 0
+                        self._log("result", "record_rows SKIPPED: your last 2 batches were all duplicates. "
+                                            "SCROLL DOWN or open the NEXT page NOW to reveal new items "
+                                            "(items marked ✓rec are already recorded), then record.")
+                        continue
                     rows = decision.get("rows")
                     if isinstance(rows, list):
                         new = dup = 0
@@ -601,6 +617,9 @@ class AgentSession:
                             # observed to loop 10+ steps. Tell the model what unblocks it.
                             msg += (" — ALL of these were already recorded. SCROLL DOWN (or open the "
                                     "next page) to reveal NEW items first; do NOT re-record the same ones.")
+                            self._dupe_records += 1
+                        else:
+                            self._dupe_records = 0
                         self._log("result", msg)
                     else:
                         self._log("error", "record_rows needs a 'rows' list")
