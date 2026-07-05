@@ -596,6 +596,11 @@ class AgentSession:
                             new += 1
                         msg = f"recorded {new} new row(s) (total {len(self.data_rows)}"
                         msg += f", skipped {dup} dupe(s))" if dup else ")"
+                        if new == 0 and dup:
+                            # No-progress nudge: re-recording the same visible items was
+                            # observed to loop 10+ steps. Tell the model what unblocks it.
+                            msg += (" — ALL of these were already recorded. SCROLL DOWN (or open the "
+                                    "next page) to reveal NEW items first; do NOT re-record the same ones.")
                         self._log("result", msg)
                     else:
                         self._log("error", "record_rows needs a 'rows' list")
