@@ -111,8 +111,12 @@ _OBSERVE_JS = r"""
     });
 
     const box = document.createElement('div');
-    box.style.cssText = 'position:fixed;left:' + r.left + 'px;top:' + r.top + 'px;width:' +
-        r.width + 'px;height:' + r.height + 'px;border:2px solid #E8FF3A;box-sizing:border-box;';
+    // Positioned via transform (compositor-only) — left/top writes on 120 boxes forced
+    // a full re-layout EVERY frame, which is what made the overlay lag behind the page
+    // ("ketinggalan") on heavy sites. transform + will-change never touches layout.
+    box.style.cssText = 'position:fixed;left:0;top:0;width:' + r.width + 'px;height:' +
+        r.height + 'px;border:2px solid #E8FF3A;box-sizing:border-box;will-change:transform;' +
+        'transform:translate(' + r.left + 'px,' + r.top + 'px);';
     const tagEl = document.createElement('div');
     tagEl.textContent = idx;
     tagEl.style.cssText = 'position:absolute;left:0;top:0;transform:translateY(-100%);' +
@@ -135,7 +139,7 @@ _OBSERVE_JS = r"""
     const rects = new Array(tracked.length);
     for (let i = 0; i < tracked.length; i++) rects[i] = tracked[i].el.getBoundingClientRect();
     for (let i = 0; i < tracked.length; i++) {
-      const rr = rects[i], s = tracked[i].box.style;
+      const rr = rects[i], t = tracked[i], s = t.box.style;
       // Hide boxes whose element scrolled out of view or got detached (0-size).
       if (rr.width < 1 || rr.height < 1 ||
           rr.bottom < 0 || rr.top > H || rr.right < 0 || rr.left > W) {
@@ -143,8 +147,14 @@ _OBSERVE_JS = r"""
         continue;
       }
       if (s.display === 'none') s.display = '';
-      s.left = rr.left + 'px'; s.top = rr.top + 'px';
-      s.width = rr.width + 'px'; s.height = rr.height + 'px';
+      // Write-skip: only touch styles that actually changed (>0.5px). On a static
+      // frame this is ZERO writes; moves go through transform (no layout work).
+      const p = t.prev;
+      if (!p || Math.abs(p.l - rr.left) > 0.5 || Math.abs(p.t - rr.top) > 0.5)
+        s.transform = 'translate(' + rr.left + 'px,' + rr.top + 'px)';
+      if (!p || Math.abs(p.w - rr.width) > 0.5) s.width = rr.width + 'px';
+      if (!p || Math.abs(p.h - rr.height) > 0.5) s.height = rr.height + 'px';
+      t.prev = { l: rr.left, t: rr.top, w: rr.width, h: rr.height };
     }
   };
   const tick = () => {
