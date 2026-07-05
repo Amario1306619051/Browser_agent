@@ -85,6 +85,8 @@ def _fmt_action(d: dict, obs: dict | None = None) -> str:
         return f"locate: {d.get('intent', d.get('question', ''))}"
     if a == "processed":
         return f"processed: {d.get('item', '')}"
+    if a == "note":
+        return f"note: {d.get('text', '')}"
     if a == "done":
         return f"done: {d.get('answer', '')}"
     return str(a)
@@ -111,6 +113,11 @@ class AgentSession:
         # Progress tracker: short descriptions of repeatable units already finished
         # (e.g. "shared X's post"), fed back to the brain so it never repeats one.
         self.done_items: list[str] = []
+        # Working notes (scratchpad): durable TEXT the agent distilled from what it saw
+        # — post contents, image descriptions, structures. Element indices go stale
+        # after every act, but MEANING doesn't; this is what lets it write a SPECIFIC
+        # comment about a post it read two steps ago. Bounded; fed into every decide.
+        self.notes: list[str] = []
         self.last_export: dict | None = None
         self.shots: list[dict] = []  # saved screenshots ({filename, url})
         # Short-term memory: tasks done earlier in this thread_id (cross-task context).
@@ -312,6 +319,7 @@ class AgentSession:
         self.data_columns = []
         self._row_seen = set()
         self.done_items = []
+        self.notes = []
         self.last_export = None
         self.shots = []
         self._scroll_skips = 0
@@ -415,6 +423,11 @@ class AgentSession:
             self._vision_fails = 0
             self.last_vision = ans
             self._vision_step = self.step
+            # Keep WHAT the eyes saw as a durable note: the numbered refs go stale
+            # after the next act, but the CONTENT (what a post/image is about) doesn't
+            # — that's what a specific comment/summary needs steps later.
+            self.notes.append(f"(dilihat di step {self.step}) {ans[:180]}")
+            self.notes = self.notes[-8:]
             self._log("vision", ans)
             return True
         # No answer (timeout / endpoint down / empty). After a couple in a row, stop
@@ -503,7 +516,7 @@ class AgentSession:
                                      if isinstance(v, str) and v.startswith(("http://", "https://"))} or None
                     decision = llm.decide(self.task, obs, self.logs, self.thread_memory,
                                           self.smart, vnote, self.vision, self.plan, self.done_items,
-                                          recorded_urls)
+                                          recorded_urls, self.notes)
                 except Exception as e:  # noqa: BLE001
                     self._log("error", f"LLM failed to decide an action: {e}")
                     await asyncio.sleep(1.0)
@@ -664,6 +677,16 @@ class AgentSession:
                         self._log("file", f"screenshot saved → {ref['filename']}")
                     except Exception as e:  # noqa: BLE001
                         self._log("error", f"screenshot failed: {e}")
+                    continue
+
+                if action == "note":
+                    text = str(decision.get("text", "")).strip()
+                    if text:
+                        self.notes.append(text[:220])
+                        self.notes = self.notes[-8:]
+                        self._log("result", f"📝 noted: {text[:100]}")
+                    else:
+                        self._log("error", "note needs a 'text' (the fact to remember)")
                     continue
 
                 if action == "processed":

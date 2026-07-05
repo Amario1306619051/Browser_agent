@@ -65,6 +65,7 @@ _SYSTEM = (
     "- {\"action\":\"screenshot\",\"index\":N,\"filename\":\"...\"}    save a PNG of element N (omit index = current view; add \"full\":true for the whole page)\n"
     "- {\"action\":\"look\",\"question\":\"...\"}                      SEE the page — a vision model looks at a screenshot (with the numbered boxes) and answers your question\n"
     "- {\"action\":\"locate\",\"intent\":\"...\"}                      GROUND a target — the vision model returns the EXACT element NUMBER matching your description (e.g. 'the Send button inside the open share modal'); use before any click you're unsure of\n"
+    "- {\"action\":\"note\",\"text\":\"...\"}                          jot a FACT you'll need in later steps (a post's key content, what an image shows, a page's structure) — notes persist across steps in YOUR NOTES\n"
     "- {\"action\":\"processed\",\"item\":\"...\"}                     mark ONE item finished (e.g. 'shared Ophthalytics post') so you NEVER repeat it — this is NOT done (which ends the whole task)\n"
     "- {\"action\":\"done\",\"success\":true,\"answer\":\"<result for the user>\"}  task finished\n\n"
     "Rules:\n"
@@ -140,6 +141,11 @@ _SYSTEM = (
     "submits on your own — return request_manual so the human can confirm.\n"
     "- ONLY use the screenshot action when the task EXPLICITLY asks to screenshot / "
     "capture / 'tangkap layar' something. For any other task, never take a screenshot.\n"
+    "- WRITING something about an item (a comment on a post, a reply, a summary)? First READ "
+    "it fully (expand '…more'; use look if it's an image) and `note` its key content. Then "
+    "write text that references THOSE specifics (the author's point, a detail from the image) "
+    "— NEVER post a generic comment that could fit any post. Your notes survive across steps; "
+    "element numbers inside them don't.\n"
     "- Doing the SAME thing to MANY items (share each post, apply to each job, message each "
     "person)? The instant you FINISH one, call 'processed' with a short unique description "
     "(author + topic), THEN move on. BEFORE you act on an item, check the ALREADY COMPLETED "
@@ -432,7 +438,7 @@ def make_plan(task: str, start_url: str = "") -> str:
 def decide(task: str, obs: dict, logs: list[dict], memory: list[dict] | None = None,
            think: bool = True, vision: str = "", vision_available: bool = True,
            plan: str = "", done_items: list[str] | None = None,
-           recorded_urls: set | None = None) -> dict:
+           recorded_urls: set | None = None, notes: list[str] | None = None) -> dict:
     """Ask the model for the next action. Returns the parsed JSON dict.
     Raises on repeated failure so the agent loop can log + skip the step.
 
@@ -465,6 +471,13 @@ def decide(task: str, obs: dict, logs: list[dict], memory: list[dict] | None = N
     plan_block = (f"YOUR PLAN (made at the start — follow it, tick steps off, adapt if the page "
                   f"differs; don't call done until the plan is actually achieved):\n{plan.strip()}\n\n"
                   if plan and plan.strip() else "")
+    notes_block = ""
+    if notes:
+        notes_block = (
+            "YOUR NOTES (facts you observed earlier — post contents, image descriptions, "
+            "structures. Element NUMBERS mentioned in them are STALE; use these for content "
+            "and context only):\n" + "\n".join(f"- {n}" for n in notes[-8:]) + "\n\n"
+        )
     done_block = ""
     if done_items:
         done_block = (
@@ -476,6 +489,7 @@ def decide(task: str, obs: dict, logs: list[dict], memory: list[dict] | None = N
         _memory_block(memory)
         + f"TASK: {task}\n\n"
         + plan_block
+        + notes_block
         + done_block
         + f"CURRENT PAGE\nURL: {obs.get('url','')}\nTitle: {obs.get('title','')}\n"
         f"scroll {obs.get('scrollY',0)} / {obs.get('scrollH',0)} px\n\n"
