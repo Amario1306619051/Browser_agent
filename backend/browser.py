@@ -103,10 +103,21 @@ _OBSERVE_JS = r"""
         const pr = el.getAttribute('aria-pressed'), ck = el.getAttribute('aria-checked');
         if (pr === 'true' || ck === 'true') return 'tgl:on';
         if (pr === 'false' || ck === 'false') return 'tgl:off';   // 'mixed' → no token
-        if (el.type === 'submit' || (el.tagName === 'BUTTON' && el.closest('form'))) return 'submit';
+        // NB: a bare <button> defaults .type to "submit" even OUTSIDE a form — require
+        // an actual form ancestor, or every plain button gets a noisy [submit] token.
+        if (el.type === 'submit' && el.closest('form')) return 'submit';
         const lab = (label || '').toLowerCase();
         if (/(…|see more|show more|read more|selengkapnya)\s*$/.test(lab)) return 'expand';
         return '';
+      })(),
+      // Owning-card snippet: which post/product/list-item this control belongs to.
+      // THE disambiguator for look-alike buttons (10 identical "Share"s) — rendered
+      // only for duplicate labels (see llm._elements_block) to keep the prompt lean.
+      // textContent (not innerText) so no layout is forced.
+      ctx: (() => {
+        const c = el.closest('article,[role=article],[role=listitem],[data-urn],li');
+        if (!c || c === el) return '';
+        return (c.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 60);
       })()
     });
 

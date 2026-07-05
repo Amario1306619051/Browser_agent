@@ -158,6 +158,10 @@ _SYSTEM = (
     "is the Apply button for the backend role?' or 'is a popup covering the jobs, and which "
     "number closes it?'). A VISUAL OBSERVATION block will then appear; use it to act. Don't "
     "overuse look — only when the text genuinely isn't enough.\n"
+    "- Look-alike buttons (several with the SAME label) each show @\"...\" — the opening text "
+    "of the post/product/card they belong to. To click THE RIGHT ONE (e.g. the Share/Send of a "
+    "specific post), MATCH the @context to your target's author/text and use that index. NEVER "
+    "click a Share/Send/Like whose @context does not match the item you are working on.\n"
     "- GROUND before you guess: when you must pick a SPECIFIC element among look-alikes — the "
     "right post's Share/Repost button (not another post's), the active Send inside an open "
     "share/send modal, the correct row in a dense list, or ANY important/irreversible click — "
@@ -256,6 +260,12 @@ def _elements_block(elements: list[dict], page_url: str = "", recorded_urls: set
         if label and dup[label] > 1:
             nth[label] = nth.get(label, 0) + 1
             line += f" (#{nth[label]}/{dup[label]})"
+            # Owning-card context — ONLY for look-alike labels, so a "Share" among ten
+            # reads as Share @"<post author/opening text>" and the model can match the
+            # button to ITS post textually instead of guessing which twin to click.
+            ctx = (e.get("ctx") or "").strip()
+            if ctx and ctx.casefold() != label.casefold():
+                line += f' @"{ctx[:48]}"'
         # Size hint — lets the model pick the big product card/image for shot_of and
         # avoid tiny icons; only when known.
         w, h = e.get("w"), e.get("h")
