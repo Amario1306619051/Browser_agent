@@ -113,6 +113,15 @@ class AgentSession:
         # Progress tracker: short descriptions of repeatable units already finished
         # (e.g. "shared X's post"), fed back to the brain so it never repeats one.
         self.done_items: list[str] = []
+        # Page-state trace: digests of the last ~6 observations (url+content+scroll) and
+        # what each action DID to the page ("click [47] → halaman TIDAK berubah"). This is
+        # the "remember the last 4-5 frames/HTMLs" memory, kept as cheap digests instead
+        # of raw screenshots/HTML: the brain sees its recent trajectory every step, and a
+        # deterministic stuck-detector fires when the page stays identical across actions.
+        self.page_trace: list[str] = []
+        self._prev_fp: tuple | None = None
+        self._last_touch_action = ""
+        self._stuck_steps = 0
         # Working notes (scratchpad): durable TEXT the agent distilled from what it saw
         # — post contents, image descriptions, structures. Element indices go stale
         # after every act, but MEANING doesn't; this is what lets it write a SPECIFIC
@@ -320,6 +329,10 @@ class AgentSession:
         self._row_seen = set()
         self.done_items = []
         self.notes = []
+        self.page_trace = []
+        self._prev_fp = None
+        self._last_touch_action = ""
+        self._stuck_steps = 0
         self.last_export = None
         self.shots = []
         self._scroll_skips = 0
@@ -487,6 +500,39 @@ class AgentSession:
                 obs = await self.browser.observe()
                 self.last_url, self.last_title = obs.get("url", ""), obs.get("title", "")
 
+                # ---- page-state memory: digest this frame, judge the last action ----
+                fp = (obs.get("url", ""), hash((obs.get("text") or "")[:2000]),
+                      int(obs.get("scrollY", 0)) // 80)
+                if self._last_touch_action and self._prev_fp is not None:
+                    if fp == self._prev_fp:
+                        eff = "halaman TIDAK berubah"
+                        self._stuck_steps += 1
+                    else:
+                        parts = []
+                        if fp[0] != self._prev_fp[0]:
+                            parts.append(f"pindah ke {fp[0][:60]}")
+                        if fp[2] != self._prev_fp[2]:
+                            parts.append(f"scroll → {obs.get('scrollY', 0)}px")
+                        if not parts:
+                            parts.append("konten halaman berubah")
+                        eff = ", ".join(parts)
+                        self._stuck_steps = 0
+                    self.page_trace.append(f"{self._last_touch_action} → {eff}")
+                    self.page_trace = self.page_trace[-6:]
+                    self._last_touch_action = ""
+                self._prev_fp = fp
+                # Stuck for 3+ page-touching actions → force fresh eyes before deciding
+                # (fast mode already looks every step), so the next decide can actually
+                # SEE what's blocking instead of trying the same thing again.
+                if self._stuck_steps >= 3 and self.smart and self.vision:
+                    await self._do_look(
+                        f"For this task: {self.task}\nThe page has NOT changed for "
+                        f"{self._stuck_steps} actions in a row. What is actually on screen — "
+                        "is something blocking (modal/overlay/disabled state)? What EXACTLY "
+                        "should be done instead (which NUMBER, or a different route)?",
+                        obs,
+                    )
+
                 # On-demand eyes: only spend a vision call when the DOM text is likely
                 # insufficient (sparse/odd element list, the last act errored, or content
                 # is truncated behind an expand control) — not blindly every step, which
@@ -516,7 +562,7 @@ class AgentSession:
                                      if isinstance(v, str) and v.startswith(("http://", "https://"))} or None
                     decision = llm.decide(self.task, obs, self.logs, self.thread_memory,
                                           self.smart, vnote, self.vision, self.plan, self.done_items,
-                                          recorded_urls, self.notes)
+                                          recorded_urls, self.notes, self.page_trace, self._stuck_steps)
                 except Exception as e:  # noqa: BLE001
                     self._log("error", f"LLM failed to decide an action: {e}")
                     await asyncio.sleep(1.0)
@@ -774,6 +820,12 @@ class AgentSession:
                             obs,
                         )
                     continue
+
+                # Remember what page-touching action we're about to take, so the NEXT
+                # observe can judge its effect for the page trace ("→ TIDAK berubah").
+                if action in ("click", "type", "scroll", "navigate", "go_back", "fill_form",
+                              "select_option", "pick_date", "key", "wait", "wait_for"):
+                    self._last_touch_action = _fmt_action(decision, obs)[:70]
 
                 try:
                     res = await self.browser.act(decision)

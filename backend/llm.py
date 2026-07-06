@@ -438,7 +438,8 @@ def make_plan(task: str, start_url: str = "") -> str:
 def decide(task: str, obs: dict, logs: list[dict], memory: list[dict] | None = None,
            think: bool = True, vision: str = "", vision_available: bool = True,
            plan: str = "", done_items: list[str] | None = None,
-           recorded_urls: set | None = None, notes: list[str] | None = None) -> dict:
+           recorded_urls: set | None = None, notes: list[str] | None = None,
+           page_trace: list[str] | None = None, stuck: int = 0) -> dict:
     """Ask the model for the next action. Returns the parsed JSON dict.
     Raises on repeated failure so the agent loop can log + skip the step.
 
@@ -471,6 +472,20 @@ def decide(task: str, obs: dict, logs: list[dict], memory: list[dict] | None = N
     plan_block = (f"YOUR PLAN (made at the start — follow it, tick steps off, adapt if the page "
                   f"differs; don't call done until the plan is actually achieved):\n{plan.strip()}\n\n"
                   if plan and plan.strip() else "")
+    trace_block = ""
+    if page_trace:
+        trace_block = (
+            "PAGE HISTORY — what your recent actions actually DID to the page (your memory "
+            "of the last frames; use it to notice when you're going in circles):\n"
+            + "\n".join(f"- {t}" for t in page_trace[-5:]) + "\n\n"
+        )
+    if stuck >= 3:
+        trace_block += (
+            f"⚠ STUCK: the page has NOT changed for your last {stuck} actions. Your current "
+            "approach is FAILING — do NOT repeat anything similar. Change strategy NOW: a "
+            "DIFFERENT element, close a blocking overlay, go_back, navigate directly to the "
+            "URL you need, or `locate` to visually pin the right target.\n\n"
+        )
     notes_block = ""
     if notes:
         notes_block = (
@@ -489,6 +504,7 @@ def decide(task: str, obs: dict, logs: list[dict], memory: list[dict] | None = N
         _memory_block(memory)
         + f"TASK: {task}\n\n"
         + plan_block
+        + trace_block
         + notes_block
         + done_block
         + f"CURRENT PAGE\nURL: {obs.get('url','')}\nTitle: {obs.get('title','')}\n"
