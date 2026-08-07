@@ -87,6 +87,8 @@ def _fmt_action(d: dict, obs: dict | None = None) -> str:
         return f"processed: {d.get('item', '')}"
     if a == "note":
         return f"note: {d.get('text', '')}"
+    if a == "read_page":
+        return "read_page (baca seluruh halaman)"
     if a == "done":
         return f"done: {d.get('answer', '')}"
     return str(a)
@@ -113,6 +115,14 @@ class AgentSession:
         # Progress tracker: short descriptions of repeatable units already finished
         # (e.g. "shared X's post"), fed back to the brain so it never repeats one.
         self.done_items: list[str] = []
+        # Site playbooks (AWM-lite): recipes distilled from previous SUCCESSFUL runs on
+        # this domain, loaded at start — the "already knows the site" memory.
+        self.playbooks: list[dict] = []
+        # Full-page text from the last read_page, fed to decide as PAGE CONTENT until
+        # the page's URL changes (then it's stale and cleared).
+        self.last_read = ""
+        # Element keys of the previous observation (same URL) — for •new markers.
+        self._prev_el_keys: set | None = None
         # Page-state trace: digests of the last ~6 observations (url+content+scroll) and
         # what each action DID to the page ("click [47] → halaman TIDAK berubah"). This is
         # the "remember the last 4-5 frames/HTMLs" memory, kept as cheap digests instead
@@ -333,6 +343,9 @@ class AgentSession:
         self._prev_fp = None
         self._last_touch_action = ""
         self._stuck_steps = 0
+        self.playbooks = []
+        self.last_read = ""
+        self._prev_el_keys = None
         self.last_export = None
         self.shots = []
         self._scroll_skips = 0
@@ -360,13 +373,21 @@ class AgentSession:
             except Exception as e:  # noqa: BLE001
                 self._log("error", f"Failed to open {start_url}: {e}")
 
+        # SITE PLAYBOOKS — recipes distilled from previous successful runs on this
+        # domain (AWM-style). Loaded before planning so the plan is shaped by what
+        # already worked here; also fed into every decide.
+        self.playbooks = store.load_playbooks(start_url or "") if start_url else []
+        if self.playbooks:
+            self._log("info", f"📖 Memakai playbook situs ({store.norm_domain(start_url)}) "
+                              f"dari {len(self.playbooks)} run sukses sebelumnya.")
+
         # PLANNER — one strategic plan at the start (smart mode only; fast mode stays
         # quick). The brain carries it as context every step so it keeps the big picture
         # and doesn't wander or stop early on long tasks. Off-thread (blocking HTTP) and
         # best-effort: a failed plan just means the agent runs without one.
         self.plan = ""
         if self.smart:
-            self.plan = await asyncio.to_thread(llm.make_plan, self.task, start_url or "")
+            self.plan = await asyncio.to_thread(llm.make_plan, self.task, start_url or "", self.playbooks)
             if self.plan:
                 self._log("info", "🗺️ Plan:\n" + self.plan)
 
@@ -520,6 +541,25 @@ class AgentSession:
                     self.page_trace.append(f"{self._last_touch_action} → {eff}")
                     self.page_trace = self.page_trace[-6:]
                     self._last_touch_action = ""
+                # •new markers (change observation): flag elements that were NOT in the
+                # previous observation of the SAME page — the direct result of the last
+                # action (a modal opened, lazy items mounted). New page = skip (all new).
+                el_keys = {((e.get("label") or "")[:40], (e.get("href") or "").split("?", 1)[0])
+                           for e in obs.get("elements", [])}
+                if (self._prev_el_keys is not None and self._prev_fp is not None
+                        and fp[0] == self._prev_fp[0]):
+                    fresh = 0
+                    for e in obs.get("elements", []):
+                        k = ((e.get("label") or "")[:40], (e.get("href") or "").split("?", 1)[0])
+                        if k not in self._prev_el_keys:
+                            e["is_new"] = True
+                            fresh += 1
+                    if fresh > 40:  # full reflow — marking everything is just noise
+                        for e in obs.get("elements", []):
+                            e.pop("is_new", None)
+                else:
+                    self.last_read = ""  # page changed → the read_page content is stale
+                self._prev_el_keys = el_keys
                 self._prev_fp = fp
                 # Stuck for 3+ page-touching actions → force fresh eyes before deciding
                 # (fast mode already looks every step), so the next decide can actually
@@ -562,7 +602,8 @@ class AgentSession:
                                      if isinstance(v, str) and v.startswith(("http://", "https://"))} or None
                     decision = llm.decide(self.task, obs, self.logs, self.thread_memory,
                                           self.smart, vnote, self.vision, self.plan, self.done_items,
-                                          recorded_urls, self.notes, self.page_trace, self._stuck_steps)
+                                          recorded_urls, self.notes, self.page_trace, self._stuck_steps,
+                                          self.playbooks, self.last_read)
                 except Exception as e:  # noqa: BLE001
                     self._log("error", f"LLM failed to decide an action: {e}")
                     await asyncio.sleep(1.0)
@@ -605,6 +646,20 @@ class AgentSession:
                     self._save_pending()  # don't lose data if the model forgot to export
                     self.result = answer
                     self._remember()
+                    # LEARN THE SITE (AWM): distill this successful run into a per-domain
+                    # playbook so the NEXT run here starts smart instead of re-exploring.
+                    # Smart-mode only, best-effort, off-thread; runs with >=3 steps only
+                    # (a trivial run teaches nothing).
+                    if self.smart and self.step >= 3 and self.last_url:
+                        try:
+                            pb = await asyncio.to_thread(
+                                llm.make_playbook, self.task, store.norm_domain(self.last_url),
+                                self.logs, self.result)
+                            if pb:
+                                store.save_playbook(self.last_url, self.task, pb)
+                                self._log("info", f"📖 Playbook situs {store.norm_domain(self.last_url)} disimpan — run berikutnya di situs ini mulai lebih pintar.")
+                        except Exception as e:  # noqa: BLE001
+                            log.warning("playbook distill failed: %s", e)
                     self.state = "done"
                     self._log("done", self.result)
                     return
@@ -723,6 +778,15 @@ class AgentSession:
                         self._log("file", f"screenshot saved → {ref['filename']}")
                     except Exception as e:  # noqa: BLE001
                         self._log("error", f"screenshot failed: {e}")
+                    continue
+
+                if action == "read_page":
+                    txt = await self.browser.read_page()
+                    if txt:
+                        self.last_read = txt
+                        self._log("result", f"read_page: {len(txt)} karakter terbaca — muncul sebagai PAGE CONTENT di langkah berikutnya")
+                    else:
+                        self._log("error", "read_page gagal membaca halaman")
                     continue
 
                 if action == "note":

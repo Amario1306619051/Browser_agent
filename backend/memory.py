@@ -72,6 +72,23 @@ class Memory:
                     "task TEXT, result TEXT)"
                 )
             cur.execute("CREATE INDEX IF NOT EXISTS ix_thread_memory_tid ON thread_memory(thread_id)")
+            # Site playbooks (AWM-style): per-domain recipes distilled from SUCCESSFUL
+            # runs — text strategies/gotchas (never element indices, those churn every
+            # load). Retrieved on the next run against the same domain, so the agent
+            # doesn't have to re-learn a site from scratch each time.
+            if self.is_pg:
+                cur.execute(
+                    "CREATE TABLE IF NOT EXISTS site_playbook ("
+                    "id SERIAL PRIMARY KEY, domain TEXT, ts DOUBLE PRECISION, "
+                    "task TEXT, playbook TEXT)"
+                )
+            else:
+                cur.execute(
+                    "CREATE TABLE IF NOT EXISTS site_playbook ("
+                    "id INTEGER PRIMARY KEY AUTOINCREMENT, domain TEXT, ts REAL, "
+                    "task TEXT, playbook TEXT)"
+                )
+            cur.execute("CREATE INDEX IF NOT EXISTS ix_site_playbook_dom ON site_playbook(domain)")
             self._commit()
 
     @staticmethod
@@ -179,6 +196,58 @@ class Memory:
                 self._commit()
         except Exception as e:  # noqa: BLE001
             log.warning("memory.append failed: %s", e)
+
+
+    # ---- site playbooks (cross-run site memory) -------------------------------
+    @staticmethod
+    def norm_domain(url_or_domain: str | None) -> str:
+        d = (url_or_domain or "").strip().lower()
+        if "://" in d:
+            d = d.split("://", 1)[1]
+        d = d.split("/", 1)[0].split(":", 1)[0]
+        return d.removeprefix("www.")[:200]
+
+    def save_playbook(self, domain: str, task: str, playbook: str) -> None:
+        dom = self.norm_domain(domain)
+        if not self.ok or not dom or not (playbook or "").strip():
+            return
+        try:
+            with self._lock:
+                cur = self._conn.cursor()
+                cur.execute(
+                    f"INSERT INTO site_playbook(domain, ts, task, playbook) "
+                    f"VALUES ({self._ph},{self._ph},{self._ph},{self._ph})",
+                    (dom, time.time(), str(task)[:1000], str(playbook)[:2000]),
+                )
+                # Keep only the newest few per domain — old recipes go stale.
+                cur.execute(
+                    f"DELETE FROM site_playbook WHERE domain={self._ph} AND id NOT IN "
+                    f"(SELECT id FROM site_playbook WHERE domain={self._ph} "
+                    f"ORDER BY id DESC LIMIT 5)",
+                    (dom, dom),
+                )
+                self._commit()
+        except Exception as e:  # noqa: BLE001
+            log.warning("memory.save_playbook failed: %s", e)
+
+    def load_playbooks(self, domain: str, limit: int = 2) -> list[dict]:
+        """Newest playbooks for a domain (newest first)."""
+        dom = self.norm_domain(domain)
+        if not self.ok or not dom:
+            return []
+        try:
+            with self._lock:
+                cur = self._conn.cursor()
+                cur.execute(
+                    f"SELECT task, playbook, ts FROM site_playbook WHERE domain={self._ph} "
+                    f"ORDER BY id DESC LIMIT {self._ph}",
+                    (dom, int(limit)),
+                )
+                rows = cur.fetchall()
+            return [{"task": r[0], "playbook": r[1], "ts": r[2]} for r in rows]
+        except Exception as e:  # noqa: BLE001
+            log.warning("memory.load_playbooks failed: %s", e)
+            return []
 
 
 # Singleton used across the app.

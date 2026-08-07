@@ -53,9 +53,10 @@ _SYSTEM = (
     "- {\"action\":\"pick_date\",\"index\":N,\"date\":\"YYYY-MM-DD\"}      set a date-input field (e.g. a ticket departure date)\n"
     "- {\"action\":\"wait_for\",\"text\":\"...\"}                        wait until some TEXT appears on the page (use instead of a fixed wait when results/content are loading)\n"
     "- {\"action\":\"scroll\",\"direction\":\"down|up\",\"screens\":3,\"amount\":1200,\"wait\":1}  scroll. "
-    "PREFER \"screens\": N (1-5) — covers N full screens in ONE action (fast; lazy-load still fires). "
-    "On a long feed/list use screens:2-4; use a small \"amount\" px only when carefully reading one item. "
-    "Each scroll action costs a full thinking step, so cover as much ground per scroll as the task allows\n"
+    "Scroll is for LOADING more content into a feed/list — NOT for reading (use read_page to read). "
+    "SKIM mode (hunting through a long feed): \"screens\": 2-4 per action. READ/careful mode (working "
+    "one item, finding its buttons): small \"amount\" ~300-600px. Each scroll costs a full thinking "
+    "step, so match the jump to the mode\n"
     "- {\"action\":\"go_back\"}                                      browser back\n"
     "- {\"action\":\"wait\",\"seconds\":2}                            wait for the page to settle\n"
     "- {\"action\":\"request_manual\",\"reason\":\"...\"}             hand control to the human\n"
@@ -65,6 +66,7 @@ _SYSTEM = (
     "- {\"action\":\"screenshot\",\"index\":N,\"filename\":\"...\"}    save a PNG of element N (omit index = current view; add \"full\":true for the whole page)\n"
     "- {\"action\":\"look\",\"question\":\"...\"}                      SEE the page — a vision model looks at a screenshot (with the numbered boxes) and answers your question\n"
     "- {\"action\":\"locate\",\"intent\":\"...\"}                      GROUND a target — the vision model returns the EXACT element NUMBER matching your description (e.g. 'the Send button inside the open share modal'); use before any click you're unsure of\n"
+    "- {\"action\":\"read_page\"}                                    READ the whole current page's text in ONE step (it appears as PAGE CONTENT next step) — use this to read an article/post/details; NEVER scroll just to read\n"
     "- {\"action\":\"note\",\"text\":\"...\"}                          jot a FACT you'll need in later steps (a post's key content, what an image shows, a page's structure) — notes persist across steps in YOUR NOTES\n"
     "- {\"action\":\"processed\",\"item\":\"...\"}                     mark ONE item finished (e.g. 'shared Ophthalytics post') so you NEVER repeat it — this is NOT done (which ends the whole task)\n"
     "- {\"action\":\"done\",\"success\":true,\"answer\":\"<result for the user>\"}  task finished\n\n"
@@ -84,6 +86,8 @@ _SYSTEM = (
     "If the text you need ends with '…' or such a control exists, CLICK it first to reveal the "
     "full text, then re-read the page and continue. Never analyze or answer from half-truncated "
     "text — expand it first.\n"
+    "- Elements marked •new just APPEARED since the previous step (a modal/dropdown opened, new "
+    "feed items loaded) — they're usually the direct result of your last action; look there first.\n"
     "- An element may show a [hint] of what a CLICK will DO — use it to predict the effect "
     "BEFORE clicking (and don't re-click something already in the state you want): menu = opens "
     "a dropdown/menu/popup; menu-open = already expanded (just read it, don't click again); "
@@ -290,6 +294,11 @@ def _elements_block(elements: list[dict], page_url: str = "", recorded_urls: set
         # visible batch for 10+ steps (it had no way to tell new from done).
         if recorded_urls and href and _norm_url(href) in recorded_urls:
             line += " ✓rec"
+        # Change-observation marker (Agent-E style): this element was NOT in the
+        # previous observation of the same page — i.e. it just appeared (a modal
+        # opened, lazy content mounted). Tells the model what its last action did.
+        if e.get("is_new"):
+            line += " •new"
         lines.append(line)
     return "\n".join(lines) or "(no interactive elements found)"
 
@@ -404,6 +413,39 @@ def _memory_block(memory: list[dict] | None) -> str:
     )
 
 
+_PLAYBOOK_SYSTEM = (
+    "You are distilling a web-automation agent's SUCCESSFUL run into a short reusable "
+    "PLAYBOOK for that website, so future runs on the same site start smart instead of "
+    "re-learning it. Write 4-8 terse lines covering: the working route (URLs/menus), the "
+    "order of steps that worked, site quirks hit and how they were beaten (popups, lazy "
+    "load, disabled buttons, where the real Share/Send lives), and what to avoid. Refer to "
+    "controls by their LABEL/appearance — NEVER by element index/number (indices change "
+    "every page load). No preamble; just the lines."
+)
+
+
+def make_playbook(task: str, domain: str, logs: list[dict], result: str) -> str:
+    """One-shot distillation of a finished successful run into a per-site recipe
+    (the AWM idea: workflows induced from experience). Best-effort; '' on failure."""
+    recent = [l for l in logs if l.get("kind") in ("action", "result", "error", "vision")][-60:]
+    trace = "\n".join(f"- {l['kind']}: {l['text'][:150]}" for l in recent)
+    user = (f"SITE: {domain}\nTASK that succeeded: {task}\n\nRUN RESULT: {result[:400]}\n\n"
+            f"RUN TRACE:\n{trace}\n\nWrite the playbook lines now.")
+    try:
+        resp = _client().chat.completions.create(
+            model=config.VLLM_MODEL,
+            messages=[{"role": "system", "content": _PLAYBOOK_SYSTEM},
+                      {"role": "user", "content": user}],
+            temperature=0.2,
+            max_tokens=600,
+            extra_body={"chat_template_kwargs": {"enable_thinking": False}},
+        )
+        return _strip(resp.choices[0].message.content or "").strip()[:1800]
+    except Exception as e:  # noqa: BLE001
+        log.warning("make_playbook failed: %s", e)
+        return ""
+
+
 _PLAN_SYSTEM = (
     "You are a planning assistant for a web-automation agent that drives a real browser. "
     "Given the user's task, write a SHORT concrete plan — the ordered sub-steps to do it "
@@ -414,12 +456,18 @@ _PLAN_SYSTEM = (
 )
 
 
-def make_plan(task: str, start_url: str = "") -> str:
+def make_plan(task: str, start_url: str = "", playbooks: list[dict] | None = None) -> str:
     """One-shot strategic plan made at the START of a run (the Planner agent). Returns a
     short numbered checklist the decide() brain carries as context every step — so it
     keeps the big picture and doesn't wander / stop early. Empty string on failure (the
-    agent just runs without a plan). thinking OFF: a plan is a cheap, reliable list."""
-    user = f"TASK: {task}\n" + (f"Starting URL: {start_url}\n" if start_url else "") + "\nWrite the numbered plan."
+    agent just runs without a plan). thinking OFF: a plan is a cheap, reliable list.
+    Playbooks from previous successful runs on the same site shape the plan (AWM-style)."""
+    pb = ""
+    if playbooks:
+        pb = ("\nWhat WORKED on this site in previous runs (shape the plan around it):\n"
+              + "\n".join(str(p.get("playbook", ""))[:600] for p in playbooks[:2]) + "\n")
+    user = (f"TASK: {task}\n" + (f"Starting URL: {start_url}\n" if start_url else "")
+            + pb + "\nWrite the numbered plan.")
     try:
         resp = _client().chat.completions.create(
             model=config.VLLM_MODEL,
@@ -439,7 +487,8 @@ def decide(task: str, obs: dict, logs: list[dict], memory: list[dict] | None = N
            think: bool = True, vision: str = "", vision_available: bool = True,
            plan: str = "", done_items: list[str] | None = None,
            recorded_urls: set | None = None, notes: list[str] | None = None,
-           page_trace: list[str] | None = None, stuck: int = 0) -> dict:
+           page_trace: list[str] | None = None, stuck: int = 0,
+           playbooks: list[dict] | None = None, read_content: str = "") -> dict:
     """Ask the model for the next action. Returns the parsed JSON dict.
     Raises on repeated failure so the agent loop can log + skip the step.
 
@@ -472,6 +521,23 @@ def decide(task: str, obs: dict, logs: list[dict], memory: list[dict] | None = N
     plan_block = (f"YOUR PLAN (made at the start — follow it, tick steps off, adapt if the page "
                   f"differs; don't call done until the plan is actually achieved):\n{plan.strip()}\n\n"
                   if plan and plan.strip() else "")
+    playbook_block = ""
+    if playbooks:
+        lines = []
+        for p in playbooks[:2]:
+            lines.append(f"(dari task: {str(p.get('task',''))[:80]})\n{str(p.get('playbook',''))[:900]}")
+        playbook_block = (
+            "SITE PLAYBOOK — how this site was successfully worked in PREVIOUS runs. "
+            "Follow it as guidance (the site may have changed; verify as you go, and "
+            "NEVER trust element numbers from it — only labels/routes/strategies):\n"
+            + "\n---\n".join(lines) + "\n\n"
+        )
+    read_block = ""
+    if read_content and read_content.strip():
+        read_block = (
+            "PAGE CONTENT (full text you read with read_page — answer/analyze from THIS, "
+            "no need to scroll to read):\n" + read_content.strip()[:8000] + "\n\n"
+        )
     trace_block = ""
     if page_trace:
         trace_block = (
@@ -504,6 +570,8 @@ def decide(task: str, obs: dict, logs: list[dict], memory: list[dict] | None = N
         _memory_block(memory)
         + f"TASK: {task}\n\n"
         + plan_block
+        + playbook_block
+        + read_block
         + trace_block
         + notes_block
         + done_block

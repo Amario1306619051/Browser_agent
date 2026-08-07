@@ -506,6 +506,23 @@ class Browser:
                 return {"url": self.page.url, "title": "", "elements": [], "text": "",
                         "scrollY": 0, "scrollH": 0}
 
+    async def read_page(self, max_chars: int = 12000) -> str:
+        """Full-page text in ONE call (AgentOccam-style): reading should never cost
+        scroll-decide cycles. Returns the whole document's innerText (whitespace
+        collapsed, capped) — the agent loop feeds it to the next decide as PAGE
+        CONTENT, so the brain reads the entire article/post without scrolling."""
+        async with self._lock:
+            self._sync_page()
+            try:
+                txt = await asyncio.wait_for(self.page.evaluate(
+                    "() => (document.body ? document.body.innerText : '')"
+                    ".replace(/[ \\t]+/g, ' ').replace(/\\n{3,}/g, '\\n\\n')"
+                ), timeout=8)
+                return (txt or "")[:max_chars]
+            except Exception as e:  # noqa: BLE001
+                log.warning("read_page failed: %s", e)
+                return ""
+
     async def clear_overlay(self) -> None:
         async with self._lock:
             try:
