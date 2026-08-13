@@ -600,10 +600,15 @@ class AgentSession:
                     # the model can SEE which visible items are already recorded.
                     recorded_urls = {llm._norm_url(v) for r in self.data_rows for v in r.values()
                                      if isinstance(v, str) and v.startswith(("http://", "https://"))} or None
+                    # Deliberate (WebDreamer-lite) only at consequential/uncertain moments
+                    # — stuck page or repeated recent failures — so routine steps stay
+                    # single-path (test-time scaling has sharply diminishing returns).
+                    recent_err = sum(1 for l in self.logs[-4:] if l.get("kind") == "error")
+                    deliberate = self._stuck_steps >= 2 or recent_err >= 2
                     decision = llm.decide(self.task, obs, self.logs, self.thread_memory,
                                           self.smart, vnote, self.vision, self.plan, self.done_items,
                                           recorded_urls, self.notes, self.page_trace, self._stuck_steps,
-                                          self.playbooks, self.last_read)
+                                          self.playbooks, self.last_read, deliberate)
                 except Exception as e:  # noqa: BLE001
                     self._log("error", f"LLM failed to decide an action: {e}")
                     await asyncio.sleep(1.0)

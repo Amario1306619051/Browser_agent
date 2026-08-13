@@ -180,6 +180,9 @@ _SYSTEM = (
     "if the target is disabled/grayed, which NUMBER to do first to enable it). Then act on that "
     "number. If a click reported 'page did NOT visibly change', locate before re-clicking — "
     "don't keep clicking the same/another wrong element.\n"
+    "- Before any CONSEQUENTIAL click (Send/Submit/Share/anything hard to undo), briefly "
+    "simulate in your head what will happen after the click and whether the target is the "
+    "right one — commit only if the predicted outcome matches the task.\n"
     "- When the goal is achieved, return done with a clear answer for the user."
 )
 
@@ -488,7 +491,8 @@ def decide(task: str, obs: dict, logs: list[dict], memory: list[dict] | None = N
            plan: str = "", done_items: list[str] | None = None,
            recorded_urls: set | None = None, notes: list[str] | None = None,
            page_trace: list[str] | None = None, stuck: int = 0,
-           playbooks: list[dict] | None = None, read_content: str = "") -> dict:
+           playbooks: list[dict] | None = None, read_content: str = "",
+           deliberate: bool = False) -> dict:
     """Ask the model for the next action. Returns the parsed JSON dict.
     Raises on repeated failure so the agent loop can log + skip the step.
 
@@ -581,7 +585,18 @@ def decide(task: str, obs: dict, logs: list[dict], memory: list[dict] | None = N
         f"INTERACTIVE ELEMENTS (index: tag \"label\"):\n{_elements_block(obs.get('elements', []), obs.get('url', ''), recorded_urls)}\n\n"
         + vision_block
         + f"RECENT ACTIONS:\n{_history_block(logs)}\n\n"
-        "Reply with ONE JSON action object now."
+        + (
+            # WebDreamer-lite (arXiv:2411.06559): at consequential/uncertain moments,
+            # simulate candidate outcomes INSIDE the same thinking pass before choosing.
+            # The verified ablation says the simulation step (not candidate sampling) is
+            # what drives the gain — and folding it into one call keeps cost flat.
+            "DELIBERATE (this step is consequential or you have been failing): in your "
+            "reasoning, list 2-3 candidate next actions, PREDICT each one's outcome on "
+            "this page in one line (what will change, what could go wrong), then pick "
+            "the best. Still reply with exactly ONE JSON action object.\n\n"
+            if deliberate else ""
+        )
+        + "Reply with ONE JSON action object now."
     )
 
     # The valid index set, for the corrective message when a bad index is the fault.
