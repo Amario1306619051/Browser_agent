@@ -709,6 +709,50 @@ class Browser:
         except Exception:  # noqa: BLE001
             return None
 
+    # Is text `q` visible in (or near) the viewport right now? Position-aware — plain
+    # innerText.includes() would match OFFSCREEN text (innerText spans the whole page),
+    # which is exactly the overshoot bug: TreeWalker finds the node and checks its rect.
+    # Matching is ELEMENT-level (textContent joins child nodes) with whitespace
+    # normalized on both sides: a phrase like "Facebook, Inc. v. Power Ventures" spans
+    # several text nodes (italics/links), so per-text-node matching silently misses it.
+    # The <=600-char cap keeps granularity tight so a whole-page container never counts
+    # as "visible" for text that's actually offscreen.
+    _TEXT_IN_VIEW_JS = r"""
+    (q) => {
+      const norm = s => (s || '').toLowerCase().replace(/\s+/g, ' ').trim();
+      q = norm(q);
+      if (!q) return false;
+      const vh = innerHeight;
+      for (const el of document.body.querySelectorAll('*')) {
+        const tag = el.tagName;
+        if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT') continue;
+        const t = norm(el.textContent);
+        if (t.length > 600 || !t.includes(q)) continue;
+        const r = el.getBoundingClientRect();
+        if (r.width < 1 && r.height < 1) continue;
+        if (r.bottom > -0.1 * vh && r.top < 1.1 * vh) return true;
+      }
+      return false;
+    }
+    """
+
+    async def _text_in_view(self, q: str) -> bool:
+        try:
+            return bool(await asyncio.wait_for(
+                self.page.evaluate(self._TEXT_IN_VIEW_JS, q[:120]), timeout=3))
+        except Exception:  # noqa: BLE001
+            return False
+
+    async def _scroll_pos(self) -> str:
+        try:
+            y, h = await asyncio.wait_for(self.page.evaluate(
+                "() => [Math.round(window.scrollY), Math.round(document.body ? document.body.scrollHeight : 0)]"
+            ), timeout=3)
+            pct = int(100 * (y + 1) / max(h, 1))
+            return f" | posisi {y}/{h}px (~{min(pct,100)}%)"
+        except Exception:  # noqa: BLE001
+            return ""
+
     async def _settle(self, url0: str, floor_ms: int = 300, nav_ms: int = 600) -> None:
         """Navigation-aware settle after a click / Enter, replacing a blind fixed
         sleep. The common case — a click that focuses a field, opens a dropdown,
@@ -875,6 +919,34 @@ class Browser:
                 except (TypeError, ValueError):
                     pass
                 moved = False
+                until = str(d.get("until") or "").strip()
+                if until:
+                    # Content-aware stopping: scroll ONE screen at a time and STOP the
+                    # moment the target text becomes visible — the fix for blind multi-
+                    # screen overshoot ("gatau scroll sampai kapan"). Pure DOM checks,
+                    # zero LLM calls. Checks BEFORE the first scroll too (target may
+                    # already be on screen).
+                    vh = await self.page.evaluate("() => window.innerHeight")
+                    chunk = sign * int(vh * 0.9)
+                    max_screens = screens or 5
+                    found = await self._text_in_view(until)
+                    used = 0
+                    while not found and used < max_screens:
+                        for _ in range(3):
+                            if await self.page.evaluate(_SCROLL_JS, chunk / 3):
+                                moved = True
+                            await self.page.wait_for_timeout(40)
+                        await self.page.wait_for_timeout(250)
+                        used += 1
+                        found = await self._text_in_view(until)
+                        if used < max_screens and not moved:
+                            break  # page won't move — no point burning more chunks
+                    pos = await self._scroll_pos()
+                    if found:
+                        return f"scrolled {used} layar → BERHENTI: '{until[:40]}' sudah terlihat{pos}"
+                    return (f"scrolled {used} layar tapi '{until[:40]}' BELUM terlihat{pos}"
+                            + ("" if moved or used == 0 else " — halaman tidak bergerak (kemungkinan mentok)")
+                            + " — scroll lagi dengan until yang sama, atau coba rute lain")
                 if screens:
                     vh = await self.page.evaluate("() => window.innerHeight")
                     chunk = sign * int(vh * 0.9)
@@ -914,7 +986,7 @@ class Browser:
                     settle = prof["settle"]
                 await self.page.wait_for_timeout(settle)
                 what = f"scrolled {screens} screen(s) (~{amt}px)" if screens else f"scrolled {amt}px ({self.scroll_speed})"
-                return (what
+                return (what + await self._scroll_pos()
                         + ("" if moved else " — page did NOT move (likely the end / nothing more to load)"))
 
             if a == "go_back":
